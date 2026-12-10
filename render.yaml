@@ -1,0 +1,9 @@
+# Render.com lee este archivo y crea el servidor solo (plan gratuito).
+services:
+  - type: web
+    name: motogrupo-signaling
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /
