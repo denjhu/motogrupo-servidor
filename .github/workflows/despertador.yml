@@ -1,0 +1,4 @@
+# Mantiene despierto el servidor gratuito de Render (se duerme tras 15 min sin uso).
+name: Despertador
+on: {schedule: [{cron: "*/10 * * * *"}], workflow_dispatch: {}}
+jobs: {ping: {runs-on: ubuntu-latest, steps: [{run: "curl -fsS --max-time 90 https://motogrupo-signaling.onrender.com/ || true"}]}}
