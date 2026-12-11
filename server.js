@@ -1,7 +1,8 @@
 // Servidor MotoGrupo.
 // No transporta audio: presenta a los teléfonos de un mismo grupo para que se conecten
 // directamente entre sí (WebRTC), reparte credenciales TURN, reenvía ubicaciones y sirve
-// las páginas de invitación y privacidad. Máximo 5 motoristas por grupo.
+// las páginas de invitación y privacidad, y la versión web para iPhone (/w/CODIGO).
+// Máximo 5 motoristas por grupo.
 //
 // Variables de entorno opcionales:
 //   CF_TURN_KEY_ID / CF_TURN_API_TOKEN   TURN de Cloudflare (gratis hasta 1 TB/mes)
@@ -10,12 +11,15 @@
 const http = require("http");
 const { WebSocketServer } = require("ws");
 const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
 
 const PORT = process.env.PORT || 8080;
 const MAX_PER_ROOM = 5;
 const APP_ID = "cl.motogrupo";
 const APP_SHA256 = process.env.APP_SHA256 || "86:A0:0A:1A:D6:0E:BE:F2:9A:E6:A0:1F:FD:22:6A:5C:27:76:37:E5:22:F9:F1:3D:38:0B:F7:5E:A0:2D:1A:22";
 const rooms = new Map(); // room -> Map(id -> {ws, name, uid})
+const WEB_APP = fs.readFileSync(path.join(__dirname, "web.html"), "utf8");
 
 // ---------------------------------------------------------------- TURN
 let turnCache = { at: 0, servers: [] };
@@ -62,9 +66,12 @@ function invitePage(code) {
   const c = esc(code);
   return page(`Únete a ${code} en MotoGrupo`, `<h1>MotoGrupo</h1>
 <p>Te invitaron a hablar con el grupo:</p><p class="code">${c}</p>
-<a class="btn" href="intent://g/${encodeURIComponent(code)}#Intent;scheme=motogrupo;package=${APP_ID};end">Abrir en MotoGrupo</a>
-<p class="dim">¿No tienes la app? Pídele el instalador a quien te invitó, instálalo y vuelve a tocar el enlace.
-También puedes abrir MotoGrupo → <b>Por Internet</b> y escribir el código <b>${c}</b>.</p>`);
+<a class="btn" id="android" href="intent://g/${encodeURIComponent(code)}#Intent;scheme=motogrupo;package=${APP_ID};end">Abrir en MotoGrupo (Android)</a>
+<a class="btn" id="web" style="background:#2a2a30;color:#eee" href="/w/${encodeURIComponent(code)}">¿Tienes iPhone? Entra desde el navegador</a>
+<p class="dim">¿Android sin la app? Pídele el instalador a quien te invitó, instálalo y vuelve a tocar el enlace.
+También puedes abrir MotoGrupo → <b>Por Internet</b> y escribir el código <b>${c}</b>.</p>
+<script>if(/iPhone|iPad|iPod/.test(navigator.userAgent)){var a=document.getElementById("android"),w=document.getElementById("web");
+w.style.background="#ff7a1a";w.style.color="#000";w.textContent="Entrar al grupo";a.parentNode.insertBefore(w,a);a.style.display="none";}</script>`);
 }
 
 const PRIVACY = page("Privacidad · MotoGrupo", `<h1>Política de privacidad de MotoGrupo</h1>
@@ -77,6 +84,8 @@ MotoGrupo <b>no graba ni guarda</b> conversaciones.</p>
 mientras estás conectado. Se borran de la memoria del servidor al salir; no se guardan en bases de datos.</p>
 <h2>Ubicación (opcional)</h2><p>Solo si activas "Compartir ubicación", tu posición se envía a los demás integrantes de tu grupo
 mientras estás conectado, para mostrarla en el mapa y avisar si alguien se queda atrás. El servidor la reenvía y no la guarda.</p>
+<h2>Versión web</h2><p>La versión web (para iPhone) funciona igual: la voz va directa entre teléfonos, tu nombre y
+el código del grupo solo se guardan en tu propio navegador para la próxima vez.</p>
 <h2>Botón del manillar (accesibilidad)</h2><p>Si activas el servicio de accesibilidad, MotoGrupo solo detecta la tecla que tú
 configuraste y solo mientras estás en un grupo. No lee el contenido de la pantalla ni lo que escribes.</p>
 <h2>Datos que no recopilamos</h2><p>No usamos publicidad, analítica ni cuentas de usuario. No vendemos ni compartimos datos con terceros.</p>
@@ -96,6 +105,10 @@ const server = http.createServer((req, res) => {
   if (m) {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     return res.end(invitePage(m[1].toUpperCase()));
+  }
+  if (p === "/w" || p === "/w/" || /^\/w\/[A-Za-z0-9-]{3,20}\/?$/.test(p)) {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
+    return res.end(WEB_APP);
   }
   if (p === "/privacidad") {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });

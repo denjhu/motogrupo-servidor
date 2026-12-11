@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0e0e10">
+<title>MotoGrupo · versión web</title>
+<style>
+:root{--bg:#0e0e10;--card:#1c1c20;--hi:#2a2a30;--txt:#eee;--dim:#a0a0a8;--or:#ff7a1a;--ok:#4cd07d;--warn:#f5b43c;--bad:#e5484d;--blue:#3d8bff}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,system-ui,sans-serif;font-size:18px}
+body{padding:env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 12px)}
+.hidden{display:none!important}
+h1{color:var(--or);margin:20px 0 4px;font-size:34px}
+.dim{color:var(--dim);font-size:15px;line-height:1.45}
+label{display:block;margin:16px 0 6px;font-size:16px;color:var(--dim)}
+input[type=text]{width:100%;font-size:22px;padding:14px;border-radius:14px;border:1px solid #444;background:var(--card);color:var(--txt)}
+.check{display:flex;gap:12px;align-items:center;color:var(--txt);font-size:17px}
+.check input{width:26px;height:26px}
+button{font:inherit;border:0;border-radius:16px;background:var(--hi);color:var(--txt);padding:14px;min-height:56px;cursor:pointer}
+button.main{background:var(--or);color:#000;font-weight:700;font-size:22px;width:100%;margin-top:20px;min-height:64px}
+button.out{background:transparent;border:2px solid #555}
+.warnbox{background:#2b2418;color:var(--warn);border-radius:14px;padding:12px 14px;margin-top:16px;font-size:15px;line-height:1.45}
+.top{display:flex;align-items:center;gap:10px;margin:14px 0 6px}
+.top .t{flex:1;min-width:0}
+.top h2{margin:0;font-size:26px}
+.top .s{color:var(--dim);font-size:15px}
+.bad{color:var(--bad)}
+.banner{border-radius:14px;padding:12px;margin-top:10px;font-size:17px}
+.banner .row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.banner a,.banner button{flex:1;text-align:center;text-decoration:none;color:var(--txt);border:2px solid #666;border-radius:12px;padding:10px;min-height:48px;background:transparent;font-size:16px}
+.sos{background:rgba(229,72,77,.25)} .meet{background:rgba(61,139,255,.18)} .msg{background:rgba(255,122,26,.15)}
+.actions{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.actions button{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:16px;min-height:76px}
+.actions .ic{font-size:26px}
+.section{color:var(--dim);font-size:14px;letter-spacing:1.5px;margin:18px 0 8px;font-weight:600}
+.rider{display:flex;align-items:center;gap:12px;background:var(--card);border-radius:16px;padding:12px;margin-bottom:8px}
+.av{width:44px;height:44px;border-radius:50%;background:var(--hi);display:flex;align-items:center;justify-content:center;font-size:22px;position:relative;flex:none}
+.av.talk{background:var(--or)}
+.dot{position:absolute;right:-2px;bottom:-2px;width:14px;height:14px;border-radius:50%;border:2px solid var(--card)}
+.rider .n{font-size:20px} .rider .d{font-size:15px;color:var(--dim)}
+.mic{margin-top:14px}
+.modes{display:flex;gap:8px}
+.modes button{flex:1;min-height:48px;font-size:16px}
+.modes button.on{background:rgba(255,122,26,.25);outline:2px solid var(--or)}
+#talk{width:100%;margin-top:10px;min-height:150px;font-size:24px;font-weight:800;border-radius:28px;user-select:none;-webkit-user-select:none;touch-action:none}
+#talk.live{background:var(--or);color:#000}
+#talk.muted{background:#3a1e20;color:var(--bad)}
+#mapWrap{position:fixed;inset:0;background:var(--bg);z-index:10;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
+#map{flex:1}
+#mapWrap .bar{display:flex;align-items:center;gap:10px;padding:8px 12px}
+#mapWrap .hint{padding:10px 14px calc(env(safe-area-inset-bottom) + 10px);color:var(--dim);font-size:14px}
+dialog{background:var(--card);color:var(--txt);border:0;border-radius:20px;padding:18px;width:min(92vw,460px)}
+dialog::backdrop{background:rgba(0,0,0,.6)}
+dialog h3{margin:0 0 10px;font-size:22px}
+.phr{display:block;width:100%;text-align:left;margin-top:8px;font-size:18px}
+#sound{position:fixed;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 16px);z-index:20}
+</style>
+</head>
+<body>
+
+<!-- ============ Entrar ============ -->
+<div id="joinView">
+  <h1>MotoGrupo</h1>
+  <p class="dim">Versión web para iPhone (o cualquier teléfono). Hablas por Internet con el grupo, también con quienes usan la app de Android.</p>
+  <label for="name">Tu nombre</label>
+  <input type="text" id="name" maxlength="40" autocomplete="nickname" placeholder="Ej: Juan">
+  <label for="code">Código del grupo</label>
+  <input type="text" id="code" maxlength="20" autocapitalize="characters" autocomplete="off" placeholder="Ej: RUTA9">
+  <label class="check"><input type="checkbox" id="shareLoc" checked> Compartir mi ubicación con el grupo</label>
+  <button class="main" id="go">Entrar al grupo</button>
+  <div class="warnbox"><b>Importante en iPhone:</b> deja la pantalla encendida y Safari abierto con esta página. Si bloqueas el teléfono o cambias de app, el iPhone corta el audio. Conecta el casco por Bluetooth antes de entrar.</div>
+  <p class="dim" id="joinErr"></p>
+</div>
+
+<!-- ============ En el grupo ============ -->
+<div id="sessionView" class="hidden">
+  <div class="top">
+    <div class="t"><h2 id="title">Grupo</h2><div class="s" id="status">Conectando…</div></div>
+    <button class="out bad" id="leave">Salir</button>
+  </div>
+  <div id="banners"></div>
+  <div class="actions">
+    <button id="bMsg"><span class="ic">💬</span>Mensajes</button>
+    <button id="bMap"><span class="ic">🗺️</span>Mapa</button>
+    <button id="bSos"><span class="ic bad">🆘</span>Ayuda</button>
+  </div>
+  <div class="section" id="count">EN EL GRUPO</div>
+  <div id="riders"></div>
+  <div class="mic">
+    <div class="modes"><button id="mOpen">Micrófono abierto</button><button id="mPtt">Pulsar para hablar</button></div>
+    <button id="talk">🎤</button>
+  </div>
+</div>
+
+<div id="mapWrap" class="hidden">
+  <div class="bar"><button id="mapBack">← Volver</button><b>Mapa del grupo</b></div>
+  <div id="map"></div>
+  <div class="hint">Verde: tú · Naranja: los demás · Azul: punto de encuentro. Toca el mapa para marcar un punto de encuentro.</div>
+</div>
+
+<dialog id="msgDlg"><h3>Mensaje rápido</h3><p class="dim">Se dirá en el casco de todos.</p><div id="phrases"></div>
+  <button class="out" style="width:100%;margin-top:12px" id="msgClose">Cerrar</button></dialog>
+<dialog id="sosDlg"><h3>¿Pedir ayuda al grupo?</h3><p class="dim">Todos oirán una alarma y verán tu ubicación.</p>
+  <button class="main" style="background:var(--bad);color:#fff" id="sosYes">Sí, pedir ayuda</button>
+  <button class="out" style="width:100%;margin-top:10px" id="sosNo">Cancelar</button></dialog>
+
+<button class="main hidden" id="sound">🔊 Toca para activar el sonido</button>
+
+<script>
+"use strict";
+const QUICK = ["Necesito parar", "Paremos a cargar bencina", "Paremos a comer", "Policía adelante",
+  "Hoyo o peligro en la ruta", "Vas muy rápido, baja la velocidad", "Todo bien", "Esperen, me quedé atrás"];
+const MAX = 5;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const isApple = /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent);
+
+// "~" ordena después de los uid de Android: un teléfono web nunca será el líder del respaldo Bluetooth.
+const uid = localStorage.mgUid || (localStorage.mgUid = "~web-" + Math.random().toString(36).slice(2, 10));
+
+let ws = null, running = false, retry = 1000, room = "", myName = "", iceServers = [];
+let localStream = null, mode = localStorage.mgMode || "open", muted = false, pressing = false;
+let myLoc = null, geoWatch = null, lastLocSent = 0, lastLocPos = null;
+let meeting = null, meetArrived = false, emergency = null, sosTimers = [], lastMsg = null;
+let wakeLock = null, actx = null, map = null, mapLayer = null;
+const peers = new Map();   // id -> peer
+const locs = new Map();    // id -> {lat,lon,speed,at}
+
+// ------------------------------------------------------------ Utilidades
+function distM(a, b) {
+  const R = 6371000, r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.sqrt(h)));
+}
+const distText = (m) => m < 1000 ? `${m} m` : `${(m / 1000).toFixed(1).replace(".", ",")} km`;
+const spoken = (m) => m < 1000 ? `${Math.round(m / 10) * 10} metros` : `${(m / 1000).toFixed(1).replace(".", ",")} kilómetros`;
+const navLink = (lat, lon) => isApple ? `https://maps.apple.com/?daddr=${lat},${lon}` : `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}`;
+
+function say(text) {
+  try {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "es-ES"; u.rate = 1.05;
+    const v = speechSynthesis.getVoices().find((v) => v.lang.startsWith("es"));
+    if (v) u.voice = v;
+    speechSynthesis.speak(u);
+  } catch (e) {}
+}
+
+function beep(freq = 880, ms = 250, times = 1) {
+  if (!actx) return;
+  for (let i = 0; i < times; i++) {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.frequency.value = freq; o.connect(g); g.connect(actx.destination);
+    const t = actx.currentTime + i * (ms / 1000) * 1.6;
+    g.gain.setValueAtTime(0.4, t); g.gain.setValueAtTime(0, t + ms / 1000);
+    o.start(t); o.stop(t + ms / 1000);
+  }
+}
+const alarm = () => { beep(960, 300, 3); setTimeout(() => beep(720, 300, 3), 1600); };
+
+async function keepAwake() {
+  try { if ("wakeLock" in navigator && document.visibilityState === "visible") wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
+}
+
+// ------------------------------------------------------------ Entrar / salir
+function initJoin() {
+  const fromUrl = (location.pathname.match(/^\/w\/([A-Za-z0-9-]{3,20})/) || [])[1];
+  $("name").value = localStorage.mgName || "";
+  $("code").value = (fromUrl || localStorage.mgRoom || "").toUpperCase();
+  $("shareLoc").checked = localStorage.mgShare !== "0";
+  $("go").onclick = join;
+}
+
+async function join() {
+  myName = $("name").value.trim().slice(0, 40);
+  room = $("code").value.trim().toUpperCase().slice(0, 20);
+  if (!myName) return ($("joinErr").textContent = "Escribe tu nombre.");
+  if (room.length < 3) return ($("joinErr").textContent = "Escribe el código del grupo.");
+  localStorage.mgName = myName; localStorage.mgRoom = room; localStorage.mgShare = $("shareLoc").checked ? "1" : "0";
+  $("joinErr").textContent = "";
+  // Todo esto debe ocurrir dentro del toque: el iPhone solo deja usar audio y voz después de un gesto.
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    actx.resume();
+    speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+  } catch (e) {}
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (e) {
+    $("joinErr").textContent = "No se pudo usar el micrófono. En el iPhone: Ajustes → Safari → Micrófono → Permitir, y vuelve a intentarlo.";
+    return;
+  }
+  running = true; retry = 1000;
+  meeting = null; meetArrived = false; emergency = null; lastMsg = null;
+  $("title").textContent = `Grupo ${room}`;
+  $("joinView").classList.add("hidden"); $("sessionView").classList.remove("hidden");
+  history.replaceState(null, "", `/w/${encodeURIComponent(room)}`);
+  applyMic(); connect(); keepAwake();
+  if ($("shareLoc").checked && navigator.geolocation) {
+    geoWatch = navigator.geolocation.watchPosition(onPosition, () => {}, { enableHighAccuracy: true, maximumAge: 5000 });
+  }
+  say(`Entraste al grupo ${room.split("").join(" ")}`);
+  render();
+}
+
+function leave() {
+  running = false;
+  sosTimers.forEach(clearTimeout); sosTimers = [];
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  for (const p of peers.values()) closePeer(p);
+  peers.clear(); locs.clear();
+  if (localStream) localStream.getTracks().forEach((t) => t.stop());
+  localStream = null;
+  if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch);
+  geoWatch = null; myLoc = null;
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  $("mapWrap").classList.add("hidden");
+  $("sessionView").classList.add("hidden"); $("joinView").classList.remove("hidden");
+}
+
+// ------------------------------------------------------------ Señalización
+function status(t) { $("status").textContent = t; }
+function sendWs(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+const sendSignal = (to, data) => sendWs({ type: "signal", to, data });
+
+function connect() {
+  const s = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host);
+  ws = s;
+  s.onopen = () => sendWs({ type: "join", room, name: myName, uid });
+  s.onmessage = (e) => { try { onSignal(JSON.parse(e.data)); } catch (err) { console.error(err); } };
+  s.onclose = () => {
+    if (!running || ws !== s) return;
+    const alive = [...peers.values()].some((p) => p.up);
+    status(alive ? "Servidor sin conexión · la voz sigue" : "Sin conexión · reconectando…");
+    setTimeout(() => { if (running && ws === s) connect(); }, retry);
+    retry = Math.min(retry * 2, 8000);
+  };
+}
+
+async function onSignal(m) {
+  switch (m.type) {
+    case "full":
+      alert(`El grupo ${room} está lleno (máximo ${MAX}).`); leave(); break;
+    case "peers":
+      retry = 1000; iceServers = m.iceServers || [];
+      for (const p of peers.values()) closePeer(p);
+      peers.clear();
+      for (const p of m.peers) { const peer = createPeer(p, true); offer(peer); }
+      sendLoc(); render(); break;
+    case "peer-joined":
+      createPeer(m, false); sendLoc(); render();
+      say(`${m.name} entró al grupo`); break;
+    case "peer-left": {
+      const p = peers.get(m.id);
+      if (p) { closePeer(p); peers.delete(m.id); locs.delete(m.id); say(`${p.name} salió del grupo`); }
+      render(); break;
+    }
+    case "loc":
+      locs.set(m.from, { lat: m.lat, lon: m.lon, speed: m.speed, at: Date.now() }); render(); break;
+    case "signal": {
+      const d = m.data;
+      const peer = peers.get(m.from) || createPeer({ id: m.from, name: m.name, uid: m.uid }, false);
+      if (d.sdp) {
+        await peer.pc.setRemoteDescription({ type: d.sdpType, sdp: d.sdp });
+        for (const c of peer.pending) peer.pc.addIceCandidate(c).catch(() => {});
+        peer.pending = [];
+        if (d.sdpType === "offer") {
+          const a = await peer.pc.createAnswer();
+          await peer.pc.setLocalDescription(a);
+          sendSignal(peer.id, { sdp: a.sdp, sdpType: "answer" });
+        }
+      } else if (d.candidate) {
+        const c = { candidate: d.candidate, sdpMid: d.mid, sdpMLineIndex: d.index };
+        if (peer.pc.remoteDescription) peer.pc.addIceCandidate(c).catch(() => {}); else peer.pending.push(c);
+      }
+      break;
+    }
+  }
+}
+
+// ------------------------------------------------------------ Conexión con cada motorista
+function createPeer(p, initiator) {
+  const pc = new RTCPeerConnection({ iceServers });
+  const peer = { id: p.id, name: p.name || "Motorista", uid: p.uid, pc, initiator, dc: null, pending: [],
+    up: false, talking: false, quality: null, prev: null, audio: document.createElement("audio"), downTimer: null };
+  peer.audio.autoplay = true; peer.audio.playsInline = true; peer.audio.setAttribute("playsinline", "");
+  document.body.appendChild(peer.audio);
+  localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
+  pc.onicecandidate = (e) => { if (e.candidate) sendSignal(peer.id, { candidate: e.candidate.candidate, mid: e.candidate.sdpMid, index: e.candidate.sdpMLineIndex }); };
+  pc.ontrack = (e) => {
+    peer.audio.srcObject = e.streams[0] || new MediaStream([e.track]);
+    peer.audio.play().catch(() => $("sound").classList.remove("hidden"));
+  };
+  pc.ondatachannel = (e) => attach(peer, e.channel);
+  pc.oniceconnectionstatechange = () => {
+    const s = pc.iceConnectionState;
+    peer.up = s === "connected" || s === "completed";
+    clearTimeout(peer.downTimer);
+    if (s === "failed") restart(peer);
+    if (s === "disconnected") peer.downTimer = setTimeout(() => { if (!peer.up) restart(peer); }, 2500);
+    render();
+  };
+  if (initiator) attach(peer, pc.createDataChannel("mg"));
+  peers.set(peer.id, peer);
+  return peer;
+}
+
+async function offer(peer, iceRestart = false) {
+  const o = await peer.pc.createOffer({ iceRestart });
+  await peer.pc.setLocalDescription(o);
+  sendSignal(peer.id, { sdp: o.sdp, sdpType: "offer" });
+}
+
+function restart(peer) {
+  // Igual que en Android: solo quien ofreció rehace la ruta.
+  if (!running || !peer.initiator || peers.get(peer.id) !== peer || !ws || ws.readyState !== 1) return;
+  offer(peer, true).catch(() => {});
+}
+
+function closePeer(p) {
+  clearTimeout(p.downTimer);
+  try { p.dc && p.dc.close(); } catch (e) {}
+  try { p.pc.close(); } catch (e) {}
+  p.audio.srcObject = null; p.audio.remove();
+}
+
+function attach(peer, dc) {
+  peer.dc = dc;
+  dc.onopen = () => {
+    // Al que llega le contamos el punto de encuentro (si lo marqué yo).
+    if (meeting && meeting.mine) dc.send(JSON.stringify({ t: "meet", lat: meeting.lat, lon: meeting.lon, label: meeting.label, by: myName }));
+  };
+  dc.onmessage = (e) => { if (typeof e.data === "string") { try { onEvent(peer, JSON.parse(e.data)); } catch (err) {} } };
+}
+
+function sendEvent(obj) {
+  const s = JSON.stringify(obj);
+  for (const p of peers.values()) if (p.dc && p.dc.readyState === "open") { try { p.dc.send(s); } catch (e) {} }
+}
+
+// ------------------------------------------------------------ Eventos del grupo
+function onEvent(peer, j) {
+  const name = j.name || peer.name;
+  if (j.t === "msg" && j.text) {
+    lastMsg = { from: name, text: String(j.text).slice(0, 80), at: Date.now() };
+    beep(660, 120); say(`${name} dice: ${lastMsg.text}`);
+  } else if (j.t === "sos") {
+    const repeated = emergency && !emergency.mine && emergency.name === name && Date.now() - emergency.at < 120000;
+    if (j.lat != null && j.lon != null) locs.set(peer.id, { lat: j.lat, lon: j.lon, speed: 0, at: Date.now() });
+    if (repeated) return render();
+    emergency = { id: peer.id, name, lat: j.lat, lon: j.lon, mine: false, at: Date.now(), crash: !!j.crash };
+    const d = myLoc && j.lat != null ? `, a ${spoken(distM(myLoc, { lat: j.lat, lon: j.lon }))}` : "";
+    const txt = (j.crash ? `Atención. Posible caída de ${name}` : `Atención. Emergencia de ${name}`) + d;
+    alarm(); setTimeout(() => { say(txt); say(txt); }, 3000);
+    if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]);
+  } else if (j.t === "sos-off") {
+    if (emergency && !emergency.mine && emergency.name === name) { emergency = null; say(`${name} canceló la emergencia`); }
+  } else if (j.t === "meet" && isFinite(j.lat) && isFinite(j.lon)) {
+    if (!meeting || meeting.lat !== j.lat || meeting.lon !== j.lon) {
+      meeting = { lat: j.lat, lon: j.lon, label: String(j.label || "Punto de encuentro").slice(0, 40), by: j.by || name, mine: false };
+      meetArrived = false;
+      const d = myLoc ? `, a ${spoken(distM(myLoc, meeting))}` : "";
+      say(`${meeting.by} marcó un punto de encuentro: ${meeting.label}${d}`);
+    }
+  } else if (j.t === "meet-off") {
+    if (meeting) { meeting = null; say("Se quitó el punto de encuentro"); }
+  }
+  render();
+}
+
+function sendQuick(text) {
+  sendEvent({ t: "msg", text, name: myName });
+  lastMsg = { from: "Tú", text, at: Date.now() };
+  say(`Enviado: ${text}`); render();
+}
+
+function triggerSos() {
+  const j = { t: "sos", name: myName, crash: false };
+  if (myLoc) { j.lat = myLoc.lat; j.lon = myLoc.lon; }
+  emergency = { id: "me", name: myName, lat: j.lat, lon: j.lon, mine: true, at: Date.now() };
+  sosTimers.forEach(clearTimeout);
+  // Se repite por si alguien estaba reconectando (igual que la app).
+  sosTimers = [0, 2000, 7000, 12000].map((ms) => setTimeout(() => sendEvent(j), ms));
+  say("Emergencia enviada al grupo"); render();
+}
+
+function cancelSos() {
+  sosTimers.forEach(clearTimeout); sosTimers = [];
+  sendEvent({ t: "sos-off", name: myName });
+  emergency = null; say("Emergencia cancelada"); render();
+}
+
+function setMeeting(lat, lon, label) {
+  meeting = { lat, lon, label: (label || "Punto de encuentro").slice(0, 40), by: myName, mine: true };
+  meetArrived = false;
+  sendEvent({ t: "meet", lat, lon, label: meeting.label, by: myName });
+  say("Punto de encuentro enviado al grupo"); render();
+}
+
+function clearMeeting() { meeting = null; sendEvent({ t: "meet-off" }); render(); }
+
+// ------------------------------------------------------------ Ubicación
+function sendLoc() {
+  if (!myLoc || !ws || ws.readyState !== 1) return;
+  sendWs({ type: "loc", lat: myLoc.lat, lon: myLoc.lon, speed: myLoc.speed });
+  lastLocSent = Date.now(); lastLocPos = myLoc;
+}
+function onPosition(pos) {
+  const c = pos.coords;
+  myLoc = { lat: c.latitude, lon: c.longitude, speed: c.speed != null && c.speed >= 0 ? c.speed * 3.6 : 0 };
+  const now = Date.now();
+  if (now - lastLocSent > 5000 && (!lastLocPos || distM(lastLocPos, myLoc) > 15 || now - lastLocSent > 30000)) sendLoc();
+  if (meeting && !meetArrived && distM(myLoc, meeting) < 150) { meetArrived = true; say("Llegaste al punto de encuentro"); }
+  render();
+}
+
+// ------------------------------------------------------------ Micrófono
+function applyMic() {
+  const on = mode === "open" ? !muted : pressing;
+  if (localStream) localStream.getAudioTracks().forEach((t) => (t.enabled = on));
+  $("mOpen").classList.toggle("on", mode === "open");
+  $("mPtt").classList.toggle("on", mode === "ptt");
+  const b = $("talk");
+  b.classList.toggle("live", on);
+  b.classList.toggle("muted", mode === "open" && muted);
+  b.textContent = mode === "open"
+    ? (muted ? "🔇 Silenciado · toca para hablar" : "🎤 Micrófono abierto · toca para silenciar")
+    : (pressing ? "🎤 HABLANDO…" : "MANTÉN PRESIONADO PARA HABLAR");
+}
+
+function setupMic() {
+  $("mOpen").onclick = () => { mode = "open"; localStorage.mgMode = mode; applyMic(); };
+  $("mPtt").onclick = () => { mode = "ptt"; localStorage.mgMode = mode; pressing = false; applyMic(); };
+  const b = $("talk");
+  b.addEventListener("click", () => { if (mode === "open") { muted = !muted; applyMic(); } });
+  const down = (e) => { if (mode !== "ptt") return; e.preventDefault(); pressing = true; applyMic(); beep(1200, 60); };
+  const up = (e) => { if (mode !== "ptt" || !pressing) return; e.preventDefault(); pressing = false; applyMic(); };
+  b.addEventListener("pointerdown", down);
+  b.addEventListener("pointerup", up);
+  b.addEventListener("pointercancel", up);
+  b.addEventListener("pointerleave", up);
+  b.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+
+// ------------------------------------------------------------ Calidad y quién habla
+async function pollStats() {
+  for (const p of peers.values()) {
+    try {
+      const st = await p.pc.getStats();
+      let rtt = null, lost = 0, recv = 0, level = 0;
+      st.forEach((r) => {
+        if (r.type === "candidate-pair" && (r.nominated || r.selected) && r.state === "succeeded" && r.currentRoundTripTime != null) rtt = r.currentRoundTripTime;
+        if (r.type === "inbound-rtp" && (r.kind === "audio" || r.mediaType === "audio")) { lost = r.packetsLost || 0; recv = r.packetsReceived || 0; level = r.audioLevel || 0; }
+      });
+      p.talking = level > 0.03;
+      const dl = p.prev ? lost - p.prev.lost : 0, dr = p.prev ? recv - p.prev.recv : 0;
+      p.prev = { lost, recv };
+      const loss = dl + dr > 0 ? dl / (dl + dr) : 0;
+      p.quality = !p.up ? 2 : (rtt != null && rtt > 0.6) || loss > 0.08 ? 2 : (rtt != null && rtt > 0.3) || loss > 0.03 ? 1 : 0;
+    } catch (e) {}
+  }
+  if (running) render();
+}
+
+// ------------------------------------------------------------ Pantalla
+function render() {
+  if (!running) return;
+  const n = peers.size + 1;
+  const ups = [...peers.values()].filter((p) => p.up).length;
+  if (ws && ws.readyState === 1) status(peers.size === 0 ? "Esperando a los demás…" : `Por Internet · ${ups} de ${peers.size} conectados`);
+  $("count").textContent = `EN EL GRUPO (${n} DE ${MAX})`;
+
+  let h = "";
+  if (emergency) {
+    const e = emergency, has = e.lat != null && e.lon != null;
+    if (e.mine) {
+      h += `<div class="banner sos"><b>🆘 Emergencia enviada al grupo</b>${has ? "" : "<div class='dim'>Sin ubicación: activa la ubicación para que te encuentren.</div>"}
+        <div class="row"><button onclick="cancelSos()">Cancelar emergencia</button></div></div>`;
+    } else {
+      h += `<div class="banner sos"><b>🆘 EMERGENCIA: ${esc(e.name)}${has && myLoc ? " · a " + distText(distM(myLoc, e)) : ""}</b>
+        ${has ? "" : `<div class='dim'>${esc(e.name)} no está compartiendo su ubicación.</div>`}
+        <div class="row">${has ? `<a href="${navLink(e.lat, e.lon)}" target="_blank" rel="noopener">Cómo llegar</a>` : ""}
+        <button onclick="openMap()">Mapa</button><button onclick="emergency=null;render()">Cerrar</button></div></div>`;
+    }
+  }
+  if (meeting) {
+    h += `<div class="banner meet"><b>📍 ${esc(meeting.label)}${myLoc ? " · a " + distText(distM(myLoc, meeting)) : ""}</b>
+      <div class="row"><a href="${navLink(meeting.lat, meeting.lon)}" target="_blank" rel="noopener">Cómo llegar</a>
+      <button onclick="openMap()">Mapa</button><button onclick="clearMeeting()">Quitar</button></div></div>`;
+  }
+  if (lastMsg && Date.now() - lastMsg.at < 20000) h += `<div class="banner msg">💬 ${esc(lastMsg.from)}: ${esc(lastMsg.text)}</div>`;
+  $("banners").innerHTML = h;
+
+  const me = `<div class="rider"><div class="av ${localStream && localStream.getAudioTracks().some((t) => t.enabled) ? "talk" : ""}">🏍️</div>
+    <div><div class="n">${esc(myName)} (tú)</div><div class="d">${myLoc ? "ubicación activa" : "sin ubicación"}</div></div></div>`;
+  const others = [...peers.values()].map((p) => {
+    const l = locs.get(p.id);
+    const parts = [];
+    if (!p.up) parts.push("conectando…");
+    else if (p.talking) parts.push("hablando");
+    if (l && myLoc) parts.push("a " + distText(distM(myLoc, l)));
+    if (p.quality === 1) parts.push("conexión regular");
+    if (p.quality === 2 && p.up) parts.push("conexión mala");
+    const col = p.quality == null ? "" : ["var(--ok)", "var(--warn)", "var(--bad)"][p.quality];
+    return `<div class="rider"><div class="av ${p.talking ? "talk" : ""}">🏍️${col ? `<span class="dot" style="background:${col}"></span>` : ""}</div>
+      <div><div class="n">${esc(p.name)}</div><div class="d">${parts.join(" · ")}</div></div></div>`;
+  }).join("");
+  $("riders").innerHTML = me + others;
+  if (map) drawMap();
+}
+
+// ------------------------------------------------------------ Mapa (Leaflet + OpenStreetMap)
+function loadLeaflet() {
+  return new Promise((ok, fail) => {
+    if (window.L) return ok();
+    const css = document.createElement("link");
+    css.rel = "stylesheet"; css.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
+    document.head.appendChild(css);
+    const s = document.createElement("script");
+    s.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"; s.onload = ok; s.onerror = fail;
+    document.head.appendChild(s);
+  });
+}
+
+async function openMap() {
+  $("mapWrap").classList.remove("hidden");
+  try { await loadLeaflet(); } catch (e) { alert("No se pudo cargar el mapa (¿sin Internet?)."); return; }
+  if (!map) {
+    const c = myLoc || meeting || [...locs.values()][0] || { lat: -33.45, lon: -70.65 };
+    map = L.map("map", { zoomControl: true }).setView([c.lat, c.lon], 14);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+    mapLayer = L.layerGroup().addTo(map);
+    map.on("click", (e) => {
+      const label = prompt("Punto de encuentro (nombre, opcional):", "");
+      if (label === null) return;
+      setMeeting(e.latlng.lat, e.latlng.lng, label.trim() || "Punto de encuentro");
+    });
+  }
+  setTimeout(() => map.invalidateSize(), 50);
+  drawMap();
+}
+
+function drawMap() {
+  if (!map || !mapLayer) return;
+  mapLayer.clearLayers();
+  const pin = (lat, lon, color, title, r = 10) =>
+    L.circleMarker([lat, lon], { radius: r, color: "#fff", weight: 3, fillColor: color, fillOpacity: 1 }).bindTooltip(title).addTo(mapLayer);
+  if (meeting) pin(meeting.lat, meeting.lon, "#3d8bff", `📍 ${meeting.label}`, 13);
+  for (const [id, l] of locs) { const p = peers.get(id); if (p) pin(l.lat, l.lon, "#ff7a1a", p.name); }
+  if (myLoc) pin(myLoc.lat, myLoc.lon, "#4cd07d", "Tú");
+}
+
+// ------------------------------------------------------------ Botones
+function setup() {
+  initJoin(); setupMic(); applyMic();
+  $("leave").onclick = () => { if (confirm("¿Salir del grupo?")) leave(); };
+  $("bMsg").onclick = () => $("msgDlg").showModal();
+  $("msgClose").onclick = () => $("msgDlg").close();
+  $("phrases").innerHTML = QUICK.map((p, i) => `<button class="phr" data-i="${i}">${esc(p)}</button>`).join("");
+  $("phrases").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; sendQuick(QUICK[+b.dataset.i]); $("msgDlg").close(); };
+  $("bSos").onclick = () => $("sosDlg").showModal();
+  $("sosNo").onclick = () => $("sosDlg").close();
+  $("sosYes").onclick = () => { $("sosDlg").close(); triggerSos(); };
+  $("bMap").onclick = openMap;
+  $("mapBack").onclick = () => $("mapWrap").classList.add("hidden");
+  $("sound").onclick = () => {
+    $("sound").classList.add("hidden");
+    if (actx) actx.resume();
+    for (const p of peers.values()) p.audio.play().catch(() => {});
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || !running) return;
+    keepAwake();
+    if (actx) actx.resume();
+    for (const p of peers.values()) p.audio.play().catch(() => $("sound").classList.remove("hidden"));
+    if (!ws || ws.readyState > 1) { retry = 1000; connect(); }
+  });
+  setInterval(pollStats, 1000);
+}
+setup();
+</script>
+</body>
+</html>
