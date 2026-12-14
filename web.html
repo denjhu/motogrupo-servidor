@@ -43,7 +43,7 @@ button.out{background:transparent;border:2px solid #555}
 .rider .n{font-size:20px} .rider .d{font-size:15px;color:var(--dim)}
 .mic{margin-top:14px}
 .modes{display:flex;gap:8px}
-.modes button{flex:1;min-height:48px;font-size:16px}
+.modes button{flex:1;min-height:48px;font-size:15px;padding:4px}
 .modes button.on{background:rgba(255,122,26,.25);outline:2px solid var(--or)}
 #talk{width:100%;margin-top:10px;min-height:150px;font-size:24px;font-weight:800;border-radius:28px;user-select:none;-webkit-user-select:none;touch-action:none}
 #talk.live{background:var(--or);color:#000}
@@ -90,7 +90,8 @@ dialog h3{margin:0 0 10px;font-size:22px}
   <div class="section" id="count">EN EL GRUPO</div>
   <div id="riders"></div>
   <div class="mic">
-    <div class="modes"><button id="mOpen">Micrófono abierto</button><button id="mPtt">Pulsar para hablar</button></div>
+    <div class="modes"><button id="mOpen">Micrófono abierto</button><button id="mPtt">Pulsar para hablar</button><button id="mMusic">🎵 Con música</button></div>
+    <div class="dim" id="modeHint"></div>
     <button id="talk">🎤</button>
   </div>
 </div>
@@ -123,6 +124,10 @@ const uid = localStorage.mgUid || (localStorage.mgUid = "~web-" + Math.random().
 
 let ws = null, running = false, retry = 1000, room = "", myName = "", iceServers = [];
 let localStream = null, mode = localStorage.mgMode || "open", muted = false, pressing = false;
+// Modo "Con música": el micrófono solo se abre mientras mantienes presionado. Mientras no hablas se envía
+// silencio y la página se declara "ambient", así el iPhone deja seguir sonando Spotify / Apple Music.
+let silent = null, liveTrack = null, musicMic = null, musicTalking = false, musicOpening = false, pressSeq = 0;
+const MIC = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
 let myLoc = null, geoWatch = null, lastLocSent = 0, lastLocPos = null;
 let meeting = null, meetArrived = false, emergency = null, sosTimers = [], lastMsg = null;
 let wakeLock = null, actx = null, map = null, mapLayer = null;
@@ -189,7 +194,14 @@ async function join() {
     speechSynthesis.speak(new SpeechSynthesisUtterance(""));
   } catch (e) {}
   try {
-    localStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    if (mode === "music") {
+      // Pide el permiso ahora (para que no aparezca en ruta) y suelta el micrófono altiro.
+      (await navigator.mediaDevices.getUserMedia(MIC)).getTracks().forEach((t) => t.stop());
+      localStream = null; liveTrack = silentTrack(); setSession("ambient");
+    } else {
+      localStream = await navigator.mediaDevices.getUserMedia(MIC);
+      liveTrack = localStream.getAudioTracks()[0];
+    }
   } catch (e) {
     $("joinErr").textContent = "No se pudo usar el micrófono. En el iPhone: Ajustes → Safari → Micrófono → Permitir, y vuelve a intentarlo.";
     return;
@@ -214,7 +226,7 @@ function leave() {
   for (const p of peers.values()) closePeer(p);
   peers.clear(); locs.clear();
   if (localStream) localStream.getTracks().forEach((t) => t.stop());
-  localStream = null;
+  localStream = null; stopMusicMic(); liveTrack = null; pressing = false;
   if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch);
   geoWatch = null; myLoc = null;
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
@@ -289,7 +301,7 @@ function createPeer(p, initiator) {
     up: false, talking: false, quality: null, prev: null, audio: document.createElement("audio"), downTimer: null };
   peer.audio.autoplay = true; peer.audio.playsInline = true; peer.audio.setAttribute("playsinline", "");
   document.body.appendChild(peer.audio);
-  localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
+  peer.sender = pc.addTrack(liveTrack, new MediaStream([liveTrack]));
   pc.onicecandidate = (e) => { if (e.candidate) sendSignal(peer.id, { candidate: e.candidate.candidate, mid: e.candidate.sdpMid, index: e.candidate.sdpMLineIndex }); };
   pc.ontrack = (e) => {
     peer.audio.srcObject = e.streams[0] || new MediaStream([e.track]);
@@ -419,26 +431,105 @@ function onPosition(pos) {
 }
 
 // ------------------------------------------------------------ Micrófono
+function micOn() { return mode === "open" ? !muted : mode === "ptt" ? pressing : musicTalking; }
+
+function setSession(type) {
+  // Safari 16.4+: "ambient" se mezcla con la música de otras apps; con micrófono el iPhone exige "play-and-record".
+  try { if (navigator.audioSession) navigator.audioSession.type = type; } catch (e) {}
+}
+
+function silentTrack() {
+  if (!silent) {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const dst = actx.createMediaStreamDestination();
+    const g = actx.createGain(); g.gain.value = 0;
+    const o = actx.createOscillator(); o.connect(g); g.connect(dst); o.start();
+    silent = dst.stream.getAudioTracks()[0];
+  }
+  return silent;
+}
+
+function sendTrack(t) {
+  liveTrack = t;
+  for (const p of peers.values()) if (p.sender) p.sender.replaceTrack(t).catch(() => {});
+}
+
+function stopMusicMic() {
+  if (musicMic) musicMic.getTracks().forEach((t) => t.stop());
+  musicMic = null; musicTalking = false; musicOpening = false;
+}
+
+async function setMode(m) {
+  if (m === mode) return;
+  const wasMusic = mode === "music";
+  if (running && m === "music") {
+    if (localStream) localStream.getTracks().forEach((t) => t.stop());
+    localStream = null; sendTrack(silentTrack()); setSession("ambient");
+  } else if (running && wasMusic) {
+    stopMusicMic(); setSession("auto");
+    try { localStream = await navigator.mediaDevices.getUserMedia(MIC); }
+    catch (e) { setSession("ambient"); return; }
+    sendTrack(localStream.getAudioTracks()[0]);
+  } else if (!running && m === "music") setSession("ambient");
+  else if (!running) setSession("auto");
+  mode = m; localStorage.mgMode = m; pressing = false; applyMic(); render();
+}
+
+async function musicDown() {
+  const seq = ++pressSeq;
+  pressing = true; musicOpening = true; applyMic();
+  setSession("play-and-record");
+  let s;
+  try { s = await navigator.mediaDevices.getUserMedia(MIC); }
+  catch (e) { musicOpening = false; pressing = false; setSession("ambient"); applyMic(); return; }
+  if (seq !== pressSeq || !pressing || mode !== "music" || !running) { s.getTracks().forEach((t) => t.stop()); return; }
+  musicMic = s; musicOpening = false; musicTalking = true;
+  sendTrack(s.getAudioTracks()[0]);
+  beep(1200, 60); applyMic(); render();
+}
+
+function musicUp() {
+  pressSeq++; pressing = false;
+  if (running) sendTrack(silentTrack());
+  stopMusicMic(); setSession("ambient"); applyMic(); render();
+}
+
 function applyMic() {
-  const on = mode === "open" ? !muted : pressing;
+  const on = micOn();
   if (localStream) localStream.getAudioTracks().forEach((t) => (t.enabled = on));
   $("mOpen").classList.toggle("on", mode === "open");
   $("mPtt").classList.toggle("on", mode === "ptt");
+  $("mMusic").classList.toggle("on", mode === "music");
+  $("modeHint").textContent = mode === "music"
+    ? "Tu música sigue sonando. El micrófono se abre solo mientras mantienes presionado (al hablar, la música puede pausarse un momento)."
+    : "";
   const b = $("talk");
   b.classList.toggle("live", on);
   b.classList.toggle("muted", mode === "open" && muted);
   b.textContent = mode === "open"
     ? (muted ? "🔇 Silenciado · toca para hablar" : "🎤 Micrófono abierto · toca para silenciar")
-    : (pressing ? "🎤 HABLANDO…" : "MANTÉN PRESIONADO PARA HABLAR");
+    : mode === "music" && musicOpening ? "⏳ Abriendo micrófono…"
+    : (on ? "🎤 HABLANDO…" : "MANTÉN PRESIONADO PARA HABLAR");
 }
 
 function setupMic() {
-  $("mOpen").onclick = () => { mode = "open"; localStorage.mgMode = mode; applyMic(); };
-  $("mPtt").onclick = () => { mode = "ptt"; localStorage.mgMode = mode; pressing = false; applyMic(); };
+  $("mOpen").onclick = () => setMode("open");
+  $("mPtt").onclick = () => setMode("ptt");
+  $("mMusic").onclick = () => setMode("music");
   const b = $("talk");
   b.addEventListener("click", () => { if (mode === "open") { muted = !muted; applyMic(); } });
-  const down = (e) => { if (mode !== "ptt") return; e.preventDefault(); pressing = true; applyMic(); beep(1200, 60); };
-  const up = (e) => { if (mode !== "ptt" || !pressing) return; e.preventDefault(); pressing = false; applyMic(); };
+  const down = (e) => {
+    if (mode === "open") return;
+    e.preventDefault();
+    if (mode === "music") { if (!pressing && running) musicDown(); return; }
+    pressing = true; applyMic(); beep(1200, 60);
+  };
+  const up = (e) => {
+    if (mode === "open" || !pressing) return;
+    e.preventDefault();
+    if (mode === "music") return musicUp();
+    pressing = false; applyMic();
+  };
   b.addEventListener("pointerdown", down);
   b.addEventListener("pointerup", up);
   b.addEventListener("pointercancel", up);
@@ -495,7 +586,7 @@ function render() {
   if (lastMsg && Date.now() - lastMsg.at < 20000) h += `<div class="banner msg">💬 ${esc(lastMsg.from)}: ${esc(lastMsg.text)}</div>`;
   $("banners").innerHTML = h;
 
-  const me = `<div class="rider"><div class="av ${localStream && localStream.getAudioTracks().some((t) => t.enabled) ? "talk" : ""}">🏍️</div>
+  const me = `<div class="rider"><div class="av ${running && micOn() ? "talk" : ""}">🏍️</div>
     <div><div class="n">${esc(myName)} (tú)</div><div class="d">${myLoc ? "ubicación activa" : "sin ubicación"}</div></div></div>`;
   const others = [...peers.values()].map((p) => {
     const l = locs.get(p.id);
