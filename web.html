@@ -304,8 +304,9 @@ function createPeer(p, initiator) {
   peer.sender = pc.addTrack(liveTrack, new MediaStream([liveTrack]));
   pc.onicecandidate = (e) => { if (e.candidate) sendSignal(peer.id, { candidate: e.candidate.candidate, mid: e.candidate.sdpMid, index: e.candidate.sdpMLineIndex }); };
   pc.ontrack = (e) => {
+    unroute(peer);
     peer.audio.srcObject = e.streams[0] || new MediaStream([e.track]);
-    peer.audio.play().catch(() => $("sound").classList.remove("hidden"));
+    playPeer(peer);
   };
   pc.ondatachannel = (e) => attach(peer, e.channel);
   pc.oniceconnectionstatechange = () => {
@@ -337,7 +338,44 @@ function closePeer(p) {
   clearTimeout(p.downTimer);
   try { p.dc && p.dc.close(); } catch (e) {}
   try { p.pc.close(); } catch (e) {}
+  unroute(p);
   p.audio.srcObject = null; p.audio.remove();
+}
+
+// ------------------------------------------------------------ Sonido de los demás
+// El iPhone a veces se niega a reproducir (o pausa) el audio de un motorista: si se unió mientras tu micrófono
+// estaba cerrado, si otra app tomó el audio o si cambió el modo de sonido. Primero se intenta el reproductor normal;
+// si el navegador lo bloquea, se manda por el AudioContext (ya desbloqueado al entrar) y no hace falta tocar nada.
+const FORCE_WA = /[?&]wa\b/.test(location.search);
+function playPeer(p) {
+  if (!p.audio.srcObject || p.wa) return;
+  const viaContext = () => {
+    if (actx && actx.state === "running" && actx.createMediaStreamSource) {
+      try {
+        p.wa = actx.createMediaStreamSource(p.audio.srcObject); p.wa.connect(actx.destination);
+        p.an = actx.createAnalyser(); p.an.fftSize = 1024; p.wa.connect(p.an);
+        p.audio.muted = true; p.audio.play().catch(() => {}); // Chrome necesita el elemento andando (mudo)
+        return;
+      } catch (e) { p.wa = null; p.audio.muted = false; }
+    }
+    $("sound").classList.remove("hidden");
+  };
+  if (FORCE_WA) return viaContext();
+  p.audio.play().catch(viaContext);
+}
+function unroute(p) {
+  if (p.wa) { try { p.wa.disconnect(); } catch (e) {} p.wa = null; p.an = null; }
+  p.audio.muted = false;
+}
+let soundChecks = 0;
+function keepSound() {
+  if (!running) return;
+  if (actx && actx.state !== "running") {
+    actx.resume().catch(() => {});
+    // Si el contexto sigue detenido y alguien depende de él, pide un toque.
+    if (++soundChecks > 2 && [...peers.values()].some((p) => p.wa)) $("sound").classList.remove("hidden");
+  } else soundChecks = 0;
+  for (const p of peers.values()) if (!p.wa && p.audio.srcObject && p.audio.paused) playPeer(p);
 }
 
 function attach(peer, dc) {
@@ -485,13 +523,13 @@ async function musicDown() {
   if (seq !== pressSeq || !pressing || mode !== "music" || !running) { s.getTracks().forEach((t) => t.stop()); return; }
   musicMic = s; musicOpening = false; musicTalking = true;
   sendTrack(s.getAudioTracks()[0]);
-  beep(1200, 60); applyMic(); render();
+  beep(1200, 60); applyMic(); render(); setTimeout(keepSound, 400);
 }
 
 function musicUp() {
   pressSeq++; pressing = false;
   if (running) sendTrack(silentTrack());
-  stopMusicMic(); setSession("ambient"); applyMic(); render();
+  stopMusicMic(); setSession("ambient"); applyMic(); render(); setTimeout(keepSound, 400);
 }
 
 function applyMic() {
@@ -501,7 +539,7 @@ function applyMic() {
   $("mPtt").classList.toggle("on", mode === "ptt");
   $("mMusic").classList.toggle("on", mode === "music");
   $("modeHint").textContent = mode === "music"
-    ? "Tu música sigue sonando. El micrófono se abre solo mientras mantienes presionado (al hablar, la música puede pausarse un momento)."
+    ? "Tu música sigue sonando. El micrófono se abre solo mientras mantienes presionado. Importante: quita el modo silencio del iPhone (botón del costado), si no, no oirás al grupo."
     : "";
   const b = $("talk");
   b.classList.toggle("live", on);
@@ -547,6 +585,10 @@ async function pollStats() {
         if (r.type === "candidate-pair" && (r.nominated || r.selected) && r.state === "succeeded" && r.currentRoundTripTime != null) rtt = r.currentRoundTripTime;
         if (r.type === "inbound-rtp" && (r.kind === "audio" || r.mediaType === "audio")) { lost = r.packetsLost || 0; recv = r.packetsReceived || 0; level = r.audioLevel || 0; }
       });
+      if (p.an) { // por el AudioContext el navegador no informa nivel: se mide aquí
+        const d = new Float32Array(p.an.fftSize); p.an.getFloatTimeDomainData(d);
+        let sum = 0; for (const v of d) sum += v * v; level = Math.sqrt(sum / d.length) * 3;
+      }
       p.talking = level > 0.03;
       const dl = p.prev ? lost - p.prev.lost : 0, dr = p.prev ? recv - p.prev.recv : 0;
       p.prev = { lost, recv };
@@ -661,16 +703,19 @@ function setup() {
   $("sound").onclick = () => {
     $("sound").classList.add("hidden");
     if (actx) actx.resume();
-    for (const p of peers.values()) p.audio.play().catch(() => {});
+    for (const p of peers.values()) { if (p.wa) continue; p.audio.play().catch(() => {}); }
+    setTimeout(keepSound, 500);
   };
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible" || !running) return;
     keepAwake();
     if (actx) actx.resume();
-    for (const p of peers.values()) p.audio.play().catch(() => $("sound").classList.remove("hidden"));
+    keepSound();
     if (!ws || ws.readyState > 1) { retry = 1000; connect(); }
   });
   setInterval(pollStats, 1000);
+  setInterval(keepSound, 2000);
+  try { if (navigator.audioSession) navigator.audioSession.addEventListener("statechange", () => setTimeout(keepSound, 300)); } catch (e) {}
 }
 setup();
 </script>
