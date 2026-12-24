@@ -40,11 +40,17 @@ async function iceServers() {
           method: "POST",
           headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
           body: JSON.stringify({ ttl: 86400 }),
+          signal: AbortSignal.timeout(5000),
         });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const j = await r.json();
         const list = Array.isArray(j.iceServers) ? j.iceServers : j.iceServers ? [j.iceServers] : [];
-        turnCache = { at: Date.now(), servers: list.filter((s) => s.username) };
+        const servers = list.filter((s) => s.username);
+        if (!servers.length) throw new Error("respuesta sin credenciales");
+        turnCache = { at: Date.now(), servers };
       } catch (e) {
+        // Se conservan las credenciales anteriores (duran 24 h) y se reintenta en un minuto.
+        turnCache.at = Date.now() - 6 * 3600 * 1000 + 60000;
         console.error("TURN Cloudflare:", e.message);
       }
     }
@@ -92,8 +98,7 @@ configuraste y solo mientras estás en un grupo. No lee el contenido de la panta
 <h2>Contacto</h2><p>Para dudas, escribe a través del repositorio del proyecto en GitHub (sección Issues).</p>`);
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, "http://x");
-  const p = url.pathname;
+  const p = req.url.split("?")[0];
   if (p === "/.well-known/assetlinks.json") {
     res.writeHead(200, { "content-type": "application/json" });
     return res.end(JSON.stringify([{
@@ -117,10 +122,15 @@ const server = http.createServer((req, res) => {
   res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
   res.end(`MotoGrupo señalización OK · grupos activos: ${rooms.size}\n`);
 });
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
 
 function send(ws, msg) {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+}
+
+function drop(members, id) {
+  if (!members.delete(id)) return;
+  for (const m of members.values()) send(m.ws, { type: "peer-left", id });
 }
 
 wss.on("connection", (ws) => {
@@ -128,10 +138,12 @@ wss.on("connection", (ws) => {
   let room = null;
   ws.isAlive = true;
   ws.on("pong", () => (ws.isAlive = true));
+  ws.on("error", (e) => console.error("WebSocket:", e.message)); // sin esto, una trama corrupta bota el proceso
+  // Un mensaje inválido se descarta; nunca debe botar el servidor.
+  ws.on("message", (raw) => onMessage(raw).catch((e) => console.error("Mensaje inválido:", e.message)));
 
-  ws.on("message", async (raw) => {
-    let msg;
-    try { msg = JSON.parse(raw); } catch { return; }
+  async function onMessage(raw) {
+    const msg = JSON.parse(raw);
 
     if (msg.type === "join" && !room) {
       const name = String(msg.name || "Motorista").slice(0, 40);
@@ -139,38 +151,41 @@ wss.on("connection", (ws) => {
       const key = String(msg.room || "").trim().toUpperCase().slice(0, 40);
       if (!key) return;
       room = key; // se marca antes del await para no procesar dos "join"
+      const ice = await iceServers();
+      if (ws.readyState !== ws.OPEN) return;
       const members = rooms.get(key) || new Map();
+      // El mismo teléfono que vuelve reemplaza a su conexión anterior, que quizá aún no se detecta muerta.
+      for (const [pid, m] of members) if (m.uid === uid) { drop(members, pid); m.ws.close(4001, "reemplazado"); }
       if (members.size >= MAX_PER_ROOM) { room = null; send(ws, { type: "full" }); return ws.close(); }
       members.set(id, { ws, name, uid });
       rooms.set(key, members);
       const peers = [...members].filter(([pid]) => pid !== id).map(([pid, m]) => ({ id: pid, name: m.name, uid: m.uid }));
-      send(ws, { type: "peers", you: id, peers, iceServers: await iceServers() });
+      send(ws, { type: "peers", you: id, peers, iceServers: ice });
       for (const [pid, m] of members) if (pid !== id) send(m.ws, { type: "peer-joined", id, name, uid });
       return;
     }
 
     if (!room) return;
     const members = rooms.get(room);
-    if (!members) return;
+    if (!members || !members.has(id)) return;
 
     if (msg.type === "signal") {
       const target = members.get(msg.to);
       const me = members.get(id);
-      if (target) send(target.ws, { type: "signal", from: id, name: me ? me.name : "", uid: me ? me.uid : "", data: msg.data });
+      if (target) send(target.ws, { type: "signal", from: id, name: me.name, uid: me.uid, data: msg.data });
     } else if (msg.type === "loc") {
       const lat = Number(msg.lat), lon = Number(msg.lon);
       if (!isFinite(lat) || !isFinite(lon)) return;
       const out = { type: "loc", from: id, lat, lon, speed: Number(msg.speed) || 0, t: Date.now() };
       for (const [pid, m] of members) if (pid !== id) send(m.ws, out);
     }
-  });
+  }
 
   ws.on("close", () => {
     if (!room) return;
     const members = rooms.get(room);
     if (!members) return;
-    members.delete(id);
-    for (const m of members.values()) send(m.ws, { type: "peer-left", id });
+    drop(members, id);
     if (members.size === 0) rooms.delete(room);
   });
 });

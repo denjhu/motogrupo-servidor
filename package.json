@@ -4,7 +4,7 @@
   "private": true,
   "description": "Servidor de señalización para MotoGrupo (solo conecta a los teléfonos; el audio va directo entre ellos)",
   "main": "server.js",
-  "scripts": { "start": "node server.js" },
+  "scripts": { "start": "node server.js", "test": "node --test" },
   "engines": { "node": ">=18" },
   "dependencies": { "ws": "^8.18.0" }
 }
