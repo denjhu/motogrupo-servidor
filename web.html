@@ -99,7 +99,7 @@ dialog h3{margin:0 0 10px;font-size:22px}
 <div id="mapWrap" class="hidden">
   <div class="bar"><button id="mapBack">← Volver</button><b>Mapa del grupo</b></div>
   <div id="map"></div>
-  <div class="hint">Verde: tú · Naranja: los demás · Azul: punto de encuentro. Toca el mapa para marcar un punto de encuentro.</div>
+  <div class="hint">Verde: tú · Naranja: los demás · Gris: ubicación de hace más de 1 min · Azul: punto de encuentro. Toca el mapa para marcar un punto de encuentro.</div>
 </div>
 
 <dialog id="msgDlg"><h3>Mensaje rápido</h3><p class="dim">Se dirá en el casco de todos.</p><div id="phrases"></div>
@@ -129,7 +129,8 @@ let localStream = null, mode = localStorage.mgMode || "open", muted = false, pre
 let silent = null, liveTrack = null, musicMic = null, musicTalking = false, musicOpening = false, pressSeq = 0;
 const MIC = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
 let myLoc = null, geoWatch = null, lastLocSent = 0, lastLocPos = null;
-let meeting = null, meetArrived = false, emergency = null, sosTimers = [], lastMsg = null;
+let meeting = null, meetArrived = false, emergency = null, mySos = null, sosTimer = null, lastMsg = null;
+const seenSos = new Set(); // sid de las emergencias ya avisadas o canceladas
 let wakeLock = null, actx = null, map = null, mapLayer = null;
 const peers = new Map();   // id -> peer
 const locs = new Map();    // id -> {lat,lon,speed,at}
@@ -141,6 +142,8 @@ function distM(a, b) {
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
   return Math.round(2 * R * Math.asin(Math.sqrt(h)));
 }
+const ageMin = (l) => Math.floor((Date.now() - l.at) / 60000);
+const ageText = (l) => ageMin(l) ? ` (hace ${ageMin(l)} min)` : "";
 const distText = (m) => m < 1000 ? `${m} m` : `${(m / 1000).toFixed(1).replace(".", ",")} km`;
 const spoken = (m) => m < 1000 ? `${Math.round(m / 10) * 10} metros` : `${(m / 1000).toFixed(1).replace(".", ",")} kilómetros`;
 const navLink = (lat, lon) => isApple ? `https://maps.apple.com/?daddr=${lat},${lon}` : `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}`;
@@ -207,7 +210,7 @@ async function join() {
     return;
   }
   running = true; retry = 1000;
-  meeting = null; meetArrived = false; emergency = null; lastMsg = null;
+  meeting = null; meetArrived = false; emergency = mySos = null; lastMsg = null;
   $("title").textContent = `Grupo ${room}`;
   $("joinView").classList.add("hidden"); $("sessionView").classList.remove("hidden");
   history.replaceState(null, "", `/w/${encodeURIComponent(room)}`);
@@ -221,7 +224,7 @@ async function join() {
 
 function leave() {
   running = false;
-  sosTimers.forEach(clearTimeout); sosTimers = [];
+  clearInterval(sosTimer); mySos = null;
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   for (const p of peers.values()) closePeer(p);
   peers.clear(); locs.clear();
@@ -244,8 +247,9 @@ function connect() {
   ws = s;
   s.onopen = () => sendWs({ type: "join", room, name: myName, uid });
   s.onmessage = (e) => { try { onSignal(JSON.parse(e.data)); } catch (err) { console.error(err); } };
-  s.onclose = () => {
+  s.onclose = (e) => {
     if (!running || ws !== s) return;
+    if (e.code === 4001) { leave(); $("joinErr").textContent = "Entraste al grupo desde otra pestaña."; return; }
     const alive = [...peers.values()].some((p) => p.up);
     status(alive ? "Servidor sin conexión · la voz sigue" : "Sin conexión · reconectando…");
     setTimeout(() => { if (running && ws === s) connect(); }, retry);
@@ -259,22 +263,44 @@ async function onSignal(m) {
       alert(`El grupo ${room} está lleno (máximo ${MAX}).`); leave(); break;
     case "peers":
       retry = 1000; iceServers = m.iceServers || [];
-      for (const p of peers.values()) closePeer(p);
-      peers.clear();
-      for (const p of m.peers) { const peer = createPeer(p, true); offer(peer); }
+      for (const p of [...peers.values()]) if (!m.peers.some((q) => q.uid === p.uid)) lost(p, true);
+      for (const q of m.peers) {
+        const old = byUid(q.uid);
+        // Si la voz con otro teléfono web sobrevivió al corte, se conserva. La app de Android siempre espera una oferta.
+        if (old && voiceUp(old) && isWeb(old)) { rekey(old, q); sendSignal(q.id, { keep: true }); continue; }
+        if (old) dropPeer(old, true);
+        offer(createPeer(q, true));
+      }
       sendLoc(); render(); break;
-    case "peer-joined":
-      createPeer(m, false); sendLoc(); render();
-      say(`${m.name} entró al grupo`); break;
+    case "peer-joined": {
+      const old = byUid(m.uid);
+      // Volvió con la voz aún viva: su primera señal dirá si la conserva (keep) o empieza de cero.
+      if (old && voiceUp(old)) { rekey(old, m); old.tentative = true; }
+      else { if (old) dropPeer(old, true); createPeer(m, false); }
+      sendLoc(); render();
+      if (!old) say(`${m.name} entró al grupo`);
+      break;
+    }
     case "peer-left": {
       const p = peers.get(m.id);
-      if (p) { closePeer(p); peers.delete(m.id); locs.delete(m.id); say(`${p.name} salió del grupo`); }
+      if (p) lost(p);
       render(); break;
     }
     case "loc":
       locs.set(m.from, { lat: m.lat, lon: m.lon, speed: m.speed, at: Date.now() }); render(); break;
     case "signal": {
       const d = m.data;
+      const known = peers.get(m.from);
+      if (d.ev) { if (known) onEvent(known, d.ev); break; }
+      if (d.keep) {
+        if (known && known.tentative) known.tentative = false; else sendSignal(m.from, { redo: true });
+        break;
+      }
+      if (d.redo) {
+        if (known) { dropPeer(known, true); await offer(createPeer(known, true)); }
+        break;
+      }
+      if (known && known.tentative) dropPeer(known, true);
       const peer = peers.get(m.from) || createPeer({ id: m.from, name: m.name, uid: m.uid }, false);
       if (d.sdp) {
         await peer.pc.setRemoteDescription({ type: d.sdpType, sdp: d.sdp });
@@ -295,6 +321,29 @@ async function onSignal(m) {
 }
 
 // ------------------------------------------------------------ Conexión con cada motorista
+const isWeb = (p) => String(p.uid).startsWith("~web-");
+const byUid = (u) => [...peers.values()].find((p) => p.uid === u);
+const voiceUp = (p) => p.up && p.dc && p.dc.readyState === "open";
+
+// El servidor da un id nuevo en cada conexión; la voz ya establecida sigue siendo la misma.
+function rekey(p, m) {
+  const l = locs.get(p.id);
+  peers.delete(p.id); locs.delete(p.id);
+  p.id = m.id; p.name = m.name || p.name; p.orphan = false;
+  peers.set(p.id, p);
+  if (l) locs.set(p.id, l);
+}
+function dropPeer(p, quiet) {
+  p.orphan = false;
+  closePeer(p); peers.delete(p.id); locs.delete(p.id);
+  if (!quiet) say(`${p.name} salió del grupo`);
+  render();
+}
+// El servidor ya no lo ve: si la voz sigue viva puede ser solo un corte de su señalización, así que se espera a que caiga.
+function lost(p, quiet) {
+  if (voiceUp(p)) p.orphan = true; else dropPeer(p, quiet);
+}
+
 function createPeer(p, initiator) {
   const pc = new RTCPeerConnection({ iceServers });
   const peer = { id: p.id, name: p.name || "Motorista", uid: p.uid, pc, initiator, dc: null, pending: [],
@@ -313,6 +362,7 @@ function createPeer(p, initiator) {
     const s = pc.iceConnectionState;
     peer.up = s === "connected" || s === "completed";
     clearTimeout(peer.downTimer);
+    if (peer.orphan && !peer.up) return dropPeer(peer);
     if (s === "failed") restart(peer);
     if (s === "disconnected") peer.downTimer = setTimeout(() => { if (!peer.up) restart(peer); }, 2500);
     render();
@@ -384,6 +434,7 @@ function attach(peer, dc) {
     // Al que llega le contamos el punto de encuentro (si lo marqué yo).
     if (meeting && meeting.mine) dc.send(JSON.stringify({ t: "meet", lat: meeting.lat, lon: meeting.lon, label: meeting.label, by: myName }));
   };
+  dc.onclose = () => { if (peer.orphan) dropPeer(peer); };
   dc.onmessage = (e) => { if (typeof e.data === "string") { try { onEvent(peer, JSON.parse(e.data)); } catch (err) {} } };
 }
 
@@ -392,24 +443,40 @@ function sendEvent(obj) {
   for (const p of peers.values()) if (p.dc && p.dc.readyState === "open") { try { p.dc.send(s); } catch (e) {} }
 }
 
+// La emergencia va además por el servidor, por si la conexión directa falla. Solo a teléfonos web:
+// shortcut: la app de Android no entiende "ev" ni confirma; quitar el filtro cuando los soporte.
+function sendTo(p, obj) {
+  let sent = false;
+  if (p.dc && p.dc.readyState === "open") { try { p.dc.send(JSON.stringify(obj)); sent = true; } catch (e) {} }
+  if (isWeb(p)) sendSignal(p.id, { ev: obj });
+  return sent;
+}
+
 // ------------------------------------------------------------ Eventos del grupo
+const coord = (v) => v != null && isFinite(v) ? Number(v) : null; // viene de otro teléfono y termina en el HTML
 function onEvent(peer, j) {
-  const name = j.name || peer.name;
+  const name = String(j.name || peer.name).slice(0, 40);
+  j.lat = coord(j.lat); j.lon = coord(j.lon);
   if (j.t === "msg" && j.text) {
     lastMsg = { from: name, text: String(j.text).slice(0, 80), at: Date.now() };
     beep(660, 120); say(`${name} dice: ${lastMsg.text}`);
   } else if (j.t === "sos") {
-    const repeated = emergency && !emergency.mine && emergency.name === name && Date.now() - emergency.at < 120000;
+    if (j.sid) sendTo(peer, { t: "sos-ack", sid: j.sid });
+    const repeated = j.sid ? seenSos.has(j.sid) : emergency && !emergency.mine && emergency.name === name && Date.now() - emergency.at < 120000;
     if (j.lat != null && j.lon != null) locs.set(peer.id, { lat: j.lat, lon: j.lon, speed: 0, at: Date.now() });
     if (repeated) return render();
+    if (j.sid) seenSos.add(j.sid);
     emergency = { id: peer.id, name, lat: j.lat, lon: j.lon, mine: false, at: Date.now(), crash: !!j.crash };
     const d = myLoc && j.lat != null ? `, a ${spoken(distM(myLoc, { lat: j.lat, lon: j.lon }))}` : "";
     const txt = (j.crash ? `Atención. Posible caída de ${name}` : `Atención. Emergencia de ${name}`) + d;
     alarm(); setTimeout(() => { say(txt); say(txt); }, 3000);
     if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]);
+  } else if (j.t === "sos-ack") {
+    if (mySos && mySos.sid === j.sid && !mySos.acks.has(peer.uid)) { mySos.acks.set(peer.uid, peer.name); say(`${peer.name} recibió tu emergencia`); }
   } else if (j.t === "sos-off") {
-    if (emergency && !emergency.mine && emergency.name === name) { emergency = null; say(`${name} canceló la emergencia`); }
-  } else if (j.t === "meet" && isFinite(j.lat) && isFinite(j.lon)) {
+    if (j.sid) seenSos.add(j.sid);
+    if (emergency && !emergency.mine && emergency.name === name) { emergency = mySos; say(`${name} canceló la emergencia`); }
+  } else if (j.t === "meet" && j.lat != null && j.lon != null) {
     if (!meeting || meeting.lat !== j.lat || meeting.lon !== j.lon) {
       meeting = { lat: j.lat, lon: j.lon, label: String(j.label || "Punto de encuentro").slice(0, 40), by: j.by || name, mine: false };
       meetArrived = false;
@@ -429,19 +496,40 @@ function sendQuick(text) {
 }
 
 function triggerSos() {
-  const j = { t: "sos", name: myName, crash: false };
-  if (myLoc) { j.lat = myLoc.lat; j.lon = myLoc.lon; }
-  emergency = { id: "me", name: myName, lat: j.lat, lon: j.lon, mine: true, at: Date.now() };
-  sosTimers.forEach(clearTimeout);
-  // Se repite por si alguien estaba reconectando (igual que la app).
-  sosTimers = [0, 2000, 7000, 12000].map((ms) => setTimeout(() => sendEvent(j), ms));
-  say("Emergencia enviada al grupo"); render();
+  emergency = mySos = { id: "me", name: myName, mine: true, at: Date.now(), acks: new Map(),
+    sid: uid + "-" + Date.now(), lat: myLoc && myLoc.lat, lon: myLoc && myLoc.lon };
+  clearInterval(sosTimer);
+  sosTimer = setInterval(sosTick, 3000);
+  say("Pidiendo ayuda al grupo"); sosTick(); render();
+}
+
+// Insiste con cada uno hasta que confirme. La app de Android no confirma: a ella, 4 veces por conexión.
+function sosTick() {
+  if (!mySos) return;
+  if (myLoc) { mySos.lat = myLoc.lat; mySos.lon = myLoc.lon; }
+  const j = { t: "sos", name: myName, crash: false, sid: mySos.sid };
+  if (mySos.lat != null) { j.lat = mySos.lat; j.lon = mySos.lon; }
+  for (const p of peers.values()) {
+    if (mySos.acks.has(p.uid)) continue;
+    if (p.sosSid !== mySos.sid) { p.sosSid = mySos.sid; p.sosSent = 0; }
+    if ((isWeb(p) || p.sosSent < 4) && sendTo(p, j)) p.sosSent++;
+  }
+}
+
+function sosStatus() {
+  if (!peers.size) return "No hay nadie más conectado. Se enviará cuando alguien entre; si es grave, llama por teléfono.";
+  const all = [...peers.values()], names = (l) => l.map((p) => esc(p.name)).join(", ");
+  const pend = all.filter((p) => !mySos.acks.has(p.uid));
+  const sent = pend.filter((p) => !isWeb(p) && p.sosSid === mySos.sid && p.sosSent), waiting = pend.filter((p) => !sent.includes(p));
+  return [mySos.acks.size ? "✅ Recibida por: " + [...mySos.acks.values()].map(esc).join(", ") : "",
+    sent.length ? "Enviada (sin confirmación): " + names(sent) : "",
+    waiting.length ? "⏳ Aún sin recibir: " + names(waiting) : ""].filter(Boolean).join("<br>");
 }
 
 function cancelSos() {
-  sosTimers.forEach(clearTimeout); sosTimers = [];
-  sendEvent({ t: "sos-off", name: myName });
-  emergency = null; say("Emergencia cancelada"); render();
+  clearInterval(sosTimer);
+  for (const p of peers.values()) sendTo(p, { t: "sos-off", name: myName, sid: mySos.sid });
+  emergency = mySos = null; say("Emergencia cancelada"); render();
 }
 
 function setMeeting(lat, lon, label) {
@@ -611,13 +699,13 @@ function render() {
   if (emergency) {
     const e = emergency, has = e.lat != null && e.lon != null;
     if (e.mine) {
-      h += `<div class="banner sos"><b>🆘 Emergencia enviada al grupo</b>${has ? "" : "<div class='dim'>Sin ubicación: activa la ubicación para que te encuentren.</div>"}
+      h += `<div class="banner sos"><b>🆘 Pediste ayuda al grupo</b><div class="dim">${sosStatus()}</div>${has ? "" : "<div class='dim'>Sin ubicación: activa la ubicación para que te encuentren.</div>"}
         <div class="row"><button onclick="cancelSos()">Cancelar emergencia</button></div></div>`;
     } else {
       h += `<div class="banner sos"><b>🆘 EMERGENCIA: ${esc(e.name)}${has && myLoc ? " · a " + distText(distM(myLoc, e)) : ""}</b>
         ${has ? "" : `<div class='dim'>${esc(e.name)} no está compartiendo su ubicación.</div>`}
         <div class="row">${has ? `<a href="${navLink(e.lat, e.lon)}" target="_blank" rel="noopener">Cómo llegar</a>` : ""}
-        <button onclick="openMap()">Mapa</button><button onclick="emergency=null;render()">Cerrar</button></div></div>`;
+        <button onclick="openMap()">Mapa</button><button onclick="emergency=mySos;render()">Cerrar</button></div></div>`;
     }
   }
   if (meeting) {
@@ -635,7 +723,7 @@ function render() {
     const parts = [];
     if (!p.up) parts.push("conectando…");
     else if (p.talking) parts.push("hablando");
-    if (l && myLoc) parts.push("a " + distText(distM(myLoc, l)));
+    if (l && myLoc) parts.push("a " + distText(distM(myLoc, l)) + ageText(l));
     if (p.quality === 1) parts.push("conexión regular");
     if (p.quality === 2 && p.up) parts.push("conexión mala");
     const col = p.quality == null ? "" : ["var(--ok)", "var(--warn)", "var(--bad)"][p.quality];
@@ -681,9 +769,9 @@ function drawMap() {
   if (!map || !mapLayer) return;
   mapLayer.clearLayers();
   const pin = (lat, lon, color, title, r = 10) =>
-    L.circleMarker([lat, lon], { radius: r, color: "#fff", weight: 3, fillColor: color, fillOpacity: 1 }).bindTooltip(title).addTo(mapLayer);
+    L.circleMarker([lat, lon], { radius: r, color: "#fff", weight: 3, fillColor: color, fillOpacity: 1 }).bindTooltip(esc(title)).addTo(mapLayer);
   if (meeting) pin(meeting.lat, meeting.lon, "#3d8bff", `📍 ${meeting.label}`, 13);
-  for (const [id, l] of locs) { const p = peers.get(id); if (p) pin(l.lat, l.lon, "#ff7a1a", p.name); }
+  for (const [id, l] of locs) { const p = peers.get(id); if (p) pin(l.lat, l.lon, ageMin(l) ? "#8a8a92" : "#ff7a1a", p.name + ageText(l)); }
   if (myLoc) pin(myLoc.lat, myLoc.lon, "#4cd07d", "Tú");
 }
 
