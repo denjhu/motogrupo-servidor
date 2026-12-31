@@ -11,6 +11,7 @@ Este repositorio contiene el **servidor de señalización** y la **versión web*
 ## Qué hace
 
 - Voz en grupo con micrófono abierto, pulsar para hablar o modo con música
+- Modo Auto: la música sigue sonando; el micrófono se abre solo cuando te hablan y se cierra al quedar en silencio
 - Mapa con la ubicación de cada integrante (opcional) y punto de encuentro
 - Mensajes rápidos que se leen en voz alta en el casco
 - Botón de ayuda que avisa al grupo y comparte la ubicación
