@@ -42,11 +42,12 @@ button.out{background:transparent;border:2px solid #555}
 .dot{position:absolute;right:-2px;bottom:-2px;width:14px;height:14px;border-radius:50%;border:2px solid var(--card)}
 .rider .n{font-size:20px} .rider .d{font-size:15px;color:var(--dim)}
 .mic{margin-top:14px}
-.modes{display:flex;gap:8px}
-.modes button{flex:1;min-height:48px;font-size:15px;padding:4px}
+.modes{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.modes button{min-height:48px;font-size:15px;padding:4px}
 .modes button.on{background:rgba(255,122,26,.25);outline:2px solid var(--or)}
 #talk{width:100%;margin-top:10px;min-height:150px;font-size:24px;font-weight:800;border-radius:28px;user-select:none;-webkit-user-select:none;touch-action:none}
 #talk.live{background:var(--or);color:#000}
+#talk.ready{background:rgba(76,208,125,.2);color:var(--ok)}
 #talk.muted{background:#3a1e20;color:var(--bad)}
 #mapWrap{position:fixed;inset:0;background:var(--bg);z-index:10;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
 #map{flex:1}
@@ -90,7 +91,7 @@ dialog h3{margin:0 0 10px;font-size:22px}
   <div class="section" id="count">EN EL GRUPO</div>
   <div id="riders"></div>
   <div class="mic">
-    <div class="modes"><button id="mOpen">Micrófono abierto</button><button id="mPtt">Pulsar para hablar</button><button id="mMusic">🎵 Con música</button></div>
+    <div class="modes"><button id="mOpen">Micrófono abierto</button><button id="mPtt">Pulsar para hablar</button><button id="mMusic">🎵 Con música</button><button id="mAuto">🎵 Auto</button></div>
     <div class="dim" id="modeHint"></div>
     <button id="talk">🎤</button>
   </div>
@@ -128,6 +129,19 @@ let localStream = null, mode = localStorage.mgMode || "open", muted = false, pre
 // silencio y la página se declara "ambient", así el iPhone deja seguir sonando Spotify / Apple Music.
 let silent = null, liveTrack = null, musicMic = null, musicTalking = false, musicOpening = false, pressSeq = 0;
 const MIC = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+// Modo "Auto": igual que "Con música", pero el micrófono se abre solo cuando otro termina de hablarte (o con un
+// toque) y se cierra tras unos segundos de silencio. Mismas reglas y tiempos que la app de Android.
+const SPEAKING = 0.03;            // nivel recibido (0..1) desde el cual se considera que alguien habla
+const VOX_RMS = 1400 / 32768;     // nivel de mi micrófono desde el cual se transmite (el mismo de "Por voz" en Android)
+const AUTO_OPENING_MAX_MS = 3000; // tope de la espera a que abra el micrófono (pasado esto, un toque ya puede cerrar)
+const AUTO_NO_CLOSE_MS = 1500;    // tras el aviso de "listo", tiempo en que un toque todavía no lo cierra
+const AUTO_DROP_MS = 700;         // el micrófono se suelta este rato después de cerrar
+const HOLD_MS = 300;              // en pantalla, "hablando" se mantiene este rato tras el último sonido medido al instante
+let auto = null, autoMic = null, autoSrc = null, autoAn = null, autoVox = null, autoAlive = false;
+let autoReady = false, autoTx = false, autoOpenedAt = 0, autoReadyAt = 0, autoSeq = 0, autoErr = "";
+let autoTimer = null, hearTimer = null, voxTimer = null, dropTimer = null, hearing = false;
+const closedMic = (m) => m === "music" || m === "auto"; // modos que sueltan el micrófono mientras no hablas
+const autoNow = () => performance.now() + 1e6;          // para las reglas del modo Auto la hora 0 significa "nunca"
 let myLoc = null, geoWatch = null, lastLocSent = 0, lastLocPos = null;
 let meeting = null, meetArrived = false, emergency = null, mySos = null, sosTimer = null, lastMsg = null;
 const seenSos = new Set(); // sid de las emergencias ya avisadas o canceladas
@@ -197,7 +211,7 @@ async function join() {
     speechSynthesis.speak(new SpeechSynthesisUtterance(""));
   } catch (e) {}
   try {
-    if (mode === "music") {
+    if (closedMic(mode)) {
       // Pide el permiso ahora (para que no aparezca en ruta) y suelta el micrófono altiro.
       (await navigator.mediaDevices.getUserMedia(MIC)).getTracks().forEach((t) => t.stop());
       localStream = null; liveTrack = silentTrack(); setSession("ambient");
@@ -214,6 +228,7 @@ async function join() {
   $("title").textContent = `Grupo ${room}`;
   $("joinView").classList.add("hidden"); $("sessionView").classList.remove("hidden");
   history.replaceState(null, "", `/w/${encodeURIComponent(room)}`);
+  if (mode === "auto") startAuto();
   applyMic(); connect(); keepAwake();
   if ($("shareLoc").checked && navigator.geolocation) {
     geoWatch = navigator.geolocation.watchPosition(onPosition, () => {}, { enableHighAccuracy: true, maximumAge: 5000 });
@@ -229,7 +244,7 @@ function leave() {
   for (const p of peers.values()) closePeer(p);
   peers.clear(); locs.clear();
   if (localStream) localStream.getTracks().forEach((t) => t.stop());
-  localStream = null; stopMusicMic(); liveTrack = null; pressing = false;
+  localStream = null; stopMusicMic(); stopAuto(); liveTrack = null; pressing = false;
   if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch);
   geoWatch = null; myLoc = null;
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
@@ -415,6 +430,8 @@ function playPeer(p) {
 }
 function unroute(p) {
   if (p.wa) { try { p.wa.disconnect(); } catch (e) {} p.wa = null; p.an = null; }
+  if (p.monSrc) { try { p.monSrc.disconnect(); } catch (e) {} }
+  p.mon = p.monSrc = null;
   p.audio.muted = false;
 }
 let soundChecks = 0;
@@ -422,8 +439,8 @@ function keepSound() {
   if (!running) return;
   if (actx && actx.state !== "running") {
     actx.resume().catch(() => {});
-    // Si el contexto sigue detenido y alguien depende de él, pide un toque.
-    if (++soundChecks > 2 && [...peers.values()].some((p) => p.wa)) $("sound").classList.remove("hidden");
+    // Si el contexto sigue detenido y alguien depende de él (o el modo Auto, por sus avisos), pide un toque.
+    if (++soundChecks > 2 && (mode === "auto" || [...peers.values()].some((p) => p.wa))) $("sound").classList.remove("hidden");
   } else soundChecks = 0;
   for (const p of peers.values()) if (!p.wa && p.audio.srcObject && p.audio.paused) playPeer(p);
 }
@@ -491,7 +508,7 @@ function onEvent(peer, j) {
 function sendQuick(text) {
   sendEvent({ t: "msg", text, name: myName });
   lastMsg = { from: "Tú", text, at: Date.now() };
-  say(`Enviado: ${text}`); render();
+  say(`Enviado: ${text}`); autoOpenNow(); render();
 }
 
 function triggerSos() {
@@ -499,7 +516,7 @@ function triggerSos() {
     sid: uid + "-" + Date.now(), lat: myLoc && myLoc.lat, lon: myLoc && myLoc.lon };
   clearInterval(sosTimer);
   sosTimer = setInterval(sosTick, 3000);
-  say("Pidiendo ayuda al grupo"); sosTick(); render();
+  say("Pidiendo ayuda al grupo"); sosTick(); autoOpenNow(); render();
 }
 
 // Insiste con cada uno hasta que confirme. Android anterior a la 0.7.1 no confirma: a ella, 4 veces por conexión.
@@ -556,7 +573,7 @@ function onPosition(pos) {
 }
 
 // ------------------------------------------------------------ Micrófono
-function micOn() { return mode === "open" ? !muted : mode === "ptt" ? pressing : musicTalking; }
+function micOn() { return mode === "open" ? !muted : mode === "ptt" ? pressing : mode === "auto" ? autoReady && autoTx : musicTalking; }
 
 function setSession(type) {
   // Safari 16.4+: "ambient" se mezcla con la música de otras apps; con micrófono el iPhone exige "play-and-record".
@@ -586,18 +603,25 @@ function stopMusicMic() {
 
 async function setMode(m) {
   if (m === mode) return;
-  const wasMusic = mode === "music";
-  if (running && m === "music") {
-    if (localStream) localStream.getTracks().forEach((t) => t.stop());
-    localStream = null; sendTrack(silentTrack()); setSession("ambient");
-  } else if (running && wasMusic) {
-    stopMusicMic(); setSession("auto");
-    try { localStream = await navigator.mediaDevices.getUserMedia(MIC); }
-    catch (e) { setSession("ambient"); return; }
-    sendTrack(localStream.getAudioTracks()[0]);
-  } else if (!running && m === "music") setSession("ambient");
-  else if (!running) setSession("auto");
-  mode = m; localStorage.mgMode = m; pressing = false; applyMic(); render();
+  const was = mode;
+  if (!running) setSession(closedMic(m) ? "ambient" : "auto");
+  else {
+    if (was === "auto") stopAuto();
+    if (closedMic(m)) {
+      if (was === "music") { pressSeq++; stopMusicMic(); }
+      if (localStream) localStream.getTracks().forEach((t) => t.stop());
+      localStream = null; sendTrack(silentTrack()); setSession("ambient");
+    } else if (closedMic(was)) {
+      stopMusicMic(); setSession("auto");
+      try { localStream = await navigator.mediaDevices.getUserMedia(MIC); }
+      catch (e) { if (running && mode === was) { setSession("ambient"); if (was === "auto") startAuto(); applyMic(); } return; }
+      if (!running || mode !== was) { localStream.getTracks().forEach((t) => t.stop()); localStream = null; return; } // salió o cambió de modo mientras tanto
+      sendTrack(localStream.getAudioTracks()[0]);
+    }
+  }
+  mode = m; localStorage.mgMode = m; pressing = false;
+  if (running && m === "auto") startAuto();
+  applyMic(); render();
 }
 
 async function musicDown() {
@@ -625,32 +649,386 @@ function applyMic() {
   $("mOpen").classList.toggle("on", mode === "open");
   $("mPtt").classList.toggle("on", mode === "ptt");
   $("mMusic").classList.toggle("on", mode === "music");
+  $("mAuto").classList.toggle("on", mode === "auto");
+  const silentSwitch = " Importante: quita el modo silencio del iPhone (botón del costado), si no, no oirás al grupo.";
   $("modeHint").textContent = mode === "music"
-    ? "Tu música sigue sonando. El micrófono se abre solo mientras mantienes presionado. Importante: quita el modo silencio del iPhone (botón del costado), si no, no oirás al grupo."
+    ? "Tu música sigue sonando. El micrófono se abre solo mientras mantienes presionado." + silentSwitch
+    : mode === "auto"
+    ? (autoErr || "Tu música sigue sonando. El micrófono se abre solo cuando te hablan y se cierra al quedar en silencio. Para hablar tú primero, toca el botón y espera el aviso (dos notas que suben)." + silentSwitch)
     : "";
   const b = $("talk");
+  const autoOpen = mode === "auto" && !!auto && auto.open;
   b.classList.toggle("live", on);
+  b.classList.toggle("ready", autoOpen && autoReady && !autoTx);
   b.classList.toggle("muted", mode === "open" && muted);
   b.textContent = mode === "open"
     ? (muted ? "🔇 Silenciado · toca para hablar" : "🎤 Micrófono abierto · toca para silenciar")
+    : mode === "auto"
+    ? (!autoOpen ? "🎵 TOCA PARA HABLAR" : !autoReady ? "⏳ Abriendo micrófono…" : autoTx ? "🎤 TRANSMITIENDO" : "🎤 MICRÓFONO ABIERTO · toca para cerrar")
     : mode === "music" && musicOpening ? "⏳ Abriendo micrófono…"
     : (on ? "🎤 HABLANDO…" : "MANTÉN PRESIONADO PARA HABLAR");
+}
+
+// ------------------------------------------------------------ Modo Auto: las reglas
+// >>> reglas-auto  (este bloque no usa nada del navegador: las pruebas lo cargan tal cual)
+/**
+ * Decide cuándo abrir y cuándo cerrar el micrófono. Es la misma lógica, con los mismos tiempos, que
+ * app/src/main/java/cl/motogrupo/audio/AutoConversation.kt en la app de Android: si se cambia una, cambiar la otra.
+ *
+ * Se abre cuando otro motorista termina de hablar (para contestarle sin tocar nada) o con un toque, y se cierra tras
+ * unos segundos sin que nadie hable. Se espera a que el otro termine porque abrir el micrófono corta el sonido un
+ * instante: si se hiciera al empezar a oírlo, se perderían sus primeras palabras. Las horas van en milisegundos.
+ */
+class AutoConversation {
+  constructor(o = {}) {
+    Object.assign(this, {
+      longSpeechMs: 10000,  // si el otro habla más que esto sin pausas, se abre igual
+      idleMs: 12000,        // silencio de todos que cierra el micrófono
+      maxAloneMs: 60000,    // tope si solo "habla" mi micrófono (viento): desde la última voz de otro o desde el toque
+      holdOffMs: 5000,      // tras cerrar con un toque, tiempo en que la voz de otro no lo vuelve a abrir
+      holdOffQuietMs: 1500, // si en ese tiempo el otro sigue hablando, el descanso dura hasta que calle este rato
+      maxRunMs: 45000,      // a quien se le oye más que esto sin ninguna pausa se le toma como ruido
+      runGapMs: 1500,       // silencio de un motorista que separa una tanda de voz de la siguiente
+      maxOpenMs: 120000,    // tope de tiempo abierto de corrido, pase lo que pase (viento a rachas en dos micrófonos)
+      capGraceMs: 10000,    // si al llegar al tope estoy hablando, se espera mi pausa; a lo más este rato
+      calmMs: 20000,        // tras cerrarse por el tope, no se reabre solo hasta que todos callen este rato
+    }, o);
+    this.open = false;
+    this.lastRemoteAt = 0;
+    this.pendingSince = 0; // cuándo empezó a hablarme alguien con el micrófono cerrado (0 = nadie)
+    this.closeAt = 0; this.hardCloseAt = 0; this.holdOffUntil = 0;
+    this.openedAt = 0;     // desde cuándo lleva abierto de corrido
+    this.lastOwnAt = 0;
+    this.calmSince = 0;    // tras cerrarse por el tope: última vez que se oyó a alguien (0 = no está en ese descanso)
+    this.runs = new Map(); // por motorista: [inicio, último instante] de su tanda de voz actual
+  }
+
+  /** Otro motorista (id) está hablando ahora. */
+  onRemoteVoice(now, id = "") {
+    // Descanso tras el tope: cualquier voz, aunque sea ruido, lo alarga; y no cuenta para abrir.
+    if (!this.open && this.calmSince !== 0) { this.calmSince = now; this._noise(now, id); return; }
+    if (this._noise(now, id)) return;
+    if (this.open) { this._extend(now, true); return; }
+    // Cerrado a mano: no reabrir por lo que el otro todavía está diciendo.
+    if (now < this.holdOffUntil) { this.holdOffUntil = Math.max(this.holdOffUntil, now + this.holdOffQuietMs); return; }
+    if (this.pendingSince === 0) this.pendingSince = now;
+    this.lastRemoteAt = now;
+  }
+
+  /** Yo estoy transmitiendo ahora. Avisar al menos cada 250 ms mientras dure. */
+  onOwnVoice(now) {
+    if (!this.open) return;
+    this.lastOwnAt = now;
+    this._extend(now, false);
+  }
+
+  /** Un toque: abre si estaba cerrado, cierra si estaba abierto. Devuelve "open" o "close". */
+  toggle(now) {
+    if (!this.open) return this._open(now);
+    this.holdOffUntil = now + this.holdOffMs;
+    return this._close();
+  }
+
+  /** Que quede abierto (envió un mensaje o pidió ayuda y viene la respuesta). Devuelve "open", o null si ya lo estaba. */
+  openNow(now) {
+    this.holdOffUntil = 0;
+    if (!this.open) return this._open(now);
+    this.openedAt = now; // lo pidió el motorista: el tope de tiempo abierto parte de nuevo
+    this._extend(now, true);
+    return null;
+  }
+
+  /**
+   * Llamar varias veces por segundo. Devuelve "open", "close" o null si nada cambia.
+   * pauseMs: silencio del otro que se toma como "terminó de hablar". minSpeechMs: lo mínimo que debe durar su voz
+   * para contar (ignora ruidos sueltos).
+   */
+  tick(now, pauseMs = 800, minSpeechMs = 200) {
+    if (this.open) {
+      if (now >= this.closeAt) return this._close();
+      if (now < this.openedAt + this.maxOpenMs) return null;
+      // Tope de tiempo abierto: se cierra en mi próxima pausa, para no cortarme a mitad de frase.
+      if (now - this.lastOwnAt >= AutoConversation.OWN_PAUSE_MS || now >= this.openedAt + this.maxOpenMs + this.capGraceMs) {
+        this.calmSince = now;
+        return this._close();
+      }
+      return null;
+    }
+    if (this.calmSince !== 0) {
+      if (now - this.calmSince < this.calmMs) return null;
+      this.calmSince = 0; // todos callaron: vuelve a abrirse solo cuando le hablen
+    }
+    if (this.pendingSince === 0) return null;
+    const quiet = now - this.lastRemoteAt;
+    if (quiet >= pauseMs && this.lastRemoteAt - this.pendingSince >= minSpeechMs) return this._open(now);
+    if (quiet >= pauseMs) { this.pendingSince = 0; return null; } // fue un ruido suelto
+    if (now - this.pendingSince >= this.longSpeechMs) return this._open(now);
+    return null;
+  }
+
+  _open(now) {
+    this.open = true;
+    this.pendingSince = 0; this.calmSince = 0;
+    this.openedAt = now; this.lastOwnAt = 0;
+    this.hardCloseAt = now + this.maxAloneMs;
+    this.closeAt = now + this.idleMs;
+    return "open";
+  }
+
+  _close() {
+    this.open = false;
+    this.pendingSince = 0;
+    return "close";
+  }
+
+  _extend(now, anchor) {
+    if (anchor) this.hardCloseAt = now + this.maxAloneMs;
+    this.closeAt = Math.max(this.closeAt, Math.min(now + this.idleMs, this.hardCloseAt));
+  }
+
+  /** Anota la voz de id y dice si ya es demasiado continua para ser alguien hablando. */
+  _noise(now, id) {
+    let run = this.runs.get(id);
+    if (!run) { run = [now, now]; this.runs.set(id, run); }
+    if (now - run[1] >= this.runGapMs) run[0] = now; // hizo una pausa: empieza otra tanda
+    run[1] = now;
+    return now - run[0] > this.maxRunMs;
+  }
+}
+/** Mi voz se avisa cada 250 ms mientras transmito: pasado esto sin aviso, estoy en una pausa. */
+AutoConversation.OWN_PAUSE_MS = 600;
+
+/** Con el micrófono abierto solo se transmite mientras hablo, y un momento más para no cortar el final de la frase. */
+class VoxGate {
+  constructor(threshold, hangoverMs = 700) {
+    this.threshold = threshold; this.hangoverMs = hangoverMs; this.lastVoiceAt = -Infinity;
+  }
+  /** level: nivel del micrófono ahora (0..1). Devuelve si hay que transmitir. */
+  feed(now, level) {
+    if (level > this.threshold) this.lastVoiceAt = now;
+    return now - this.lastVoiceAt < this.hangoverMs;
+  }
+}
+
+/** Avisos del modo Auto: dos notas [Hz, ms]. Suben = micrófono listo; bajan = micrófono cerrado. Igual que en Android. */
+const CUE_READY = [[880, 90], [1320, 120]], CUE_CLOSED = [[880, 90], [587, 140]];
+// <<< reglas-auto
+
+// ------------------------------------------------------------ Modo Auto: el micrófono
+const CUE_LEVEL = 0.5, CUE_FADE = 0.008; // tan fuertes como una voz; entran y salen suave para que no hagan "clic"
+function cue(ready) {
+  if (!actx) return;
+  const play = () => {
+    let t = actx.currentTime + 0.02;
+    for (const [hz, ms] of ready ? CUE_READY : CUE_CLOSED) {
+      const o = actx.createOscillator(), g = actx.createGain(), d = ms / 1000;
+      o.frequency.value = hz; o.connect(g); g.connect(actx.destination);
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(CUE_LEVEL, t + CUE_FADE);
+      g.gain.setValueAtTime(CUE_LEVEL, t + d - CUE_FADE); g.gain.linearRampToValueAtTime(0, t + d);
+      o.start(t); o.stop(t + d + 0.01);
+      t += d;
+    }
+  };
+  if (actx.state === "running") return play();
+  // El teléfono tiene detenido el sonido de la página: se intenta reanudar, y el aviso suena solo si vuelve
+  // enseguida (un aviso atrasado varios segundos confundiría más de lo que ayuda).
+  const asked = performance.now();
+  actx.resume().then(() => { if (actx.state === "running" && performance.now() - asked < 800) play(); }).catch(() => {});
+}
+
+function startAuto() {
+  stopAuto();
+  auto = new AutoConversation();
+  autoTimer = setInterval(autoTick, 250);
+  hearTimer = setInterval(hearFast, 50);
+}
+
+function stopAuto() {
+  clearInterval(autoTimer); clearInterval(hearTimer); clearInterval(voxTimer); clearTimeout(dropTimer);
+  autoTimer = hearTimer = voxTimer = dropTimer = null;
+  autoSeq++; auto = null; autoReady = autoTx = false; autoOpenedAt = autoReadyAt = 0; autoErr = "";
+  // Si estaba transmitiendo, deja de enviar ese micrófono antes de soltarlo.
+  if (running && autoMic && liveTrack === autoMic.getAudioTracks()[0]) sendTrack(silentTrack());
+  releaseAutoMic();
+}
+
+function releaseAutoMic() {
+  if (autoSrc) { try { autoSrc.disconnect(); } catch (e) {} }
+  autoSrc = autoAn = null; autoAlive = false;
+  if (autoMic) autoMic.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+  autoMic = null;
+}
+
+function autoTick() {
+  const a = auto;
+  if (!a || !running) return;
+  const now = autoNow();
+  if (autoReady && autoTx) a.onOwnVoice(now);
+  const act = a.tick(now);
+  if (act) applyAuto(act);
+  autoHear(a);
+}
+
+// Quién está hablando: es lo que abre mi micrófono cuando terminan, y lo mantiene abierto mientras conversamos.
+// Hay dos formas de saberlo. Las estadísticas del navegador dan el nivel más alto del último rato: basta mirarlas
+// cada 250 ms (así lo hace la app de Android). Si no lo informan, o si el sonido de ese motorista va por el
+// AudioContext (lo normal en el iPhone cuando entró con mi micrófono cerrado), el nivel se mide al instante, y al
+// instante la voz baja a cero entre sílabas: por eso se mide 20 veces por segundo (hearFast) y no cada 250 ms,
+// que confundiría una pausa corta con "terminó de hablar".
+async function autoHear(a) {
+  if (hearing) return;
+  hearing = true;
+  let changed = false;
+  try {
+    for (const p of [...peers.values()]) {
+      const lv = p.an ? null : await statsLevel(p);
+      if (auto !== a) return; // salió del modo Auto mientras se medía
+      p.byStats = lv != null;
+      let talking;
+      if (lv != null) {
+        p.noLevel = 0;
+        talking = p.up && lv > SPEAKING;
+        if (talking) a.onRemoteVoice(autoNow(), p.uid || p.id);
+      } else {
+        talking = p.up && autoNow() - (p.loudAt || 0) < HOLD_MS; // la voz ya la avisó hearFast
+        if (instantLevel(p) != null) p.noLevel = 0;
+        else if ((p.noLevel = (p.noLevel || 0) + 1) > 8 && !p.mon && actx && actx.state === "running" && p.audio.srcObject) {
+          // Último recurso, tras un par de segundos sin saberse por ningún lado: un medidor sobre el sonido que
+          // llega (solo mide, no lo reproduce otra vez).
+          try { p.monSrc = actx.createMediaStreamSource(p.audio.srcObject); p.mon = actx.createAnalyser(); p.mon.fftSize = 1024; p.monSrc.connect(p.mon); }
+          catch (e) { p.mon = p.monSrc = null; }
+        }
+      }
+      if (talking !== p.talking) { p.talking = talking; changed = true; }
+    }
+  } finally { hearing = false; }
+  if (changed && running) render();
+}
+
+function hearFast() {
+  const a = auto;
+  if (!a || !running) return;
+  const now = autoNow();
+  for (const p of peers.values()) {
+    if (p.byStats) continue;
+    const v = instantLevel(p);
+    if (v != null && v > SPEAKING) { p.loudAt = now; if (p.up) a.onRemoteVoice(now, p.uid || p.id); }
+  }
+}
+
+function applyAuto(action) {
+  if (!auto) return;
+  clearTimeout(dropTimer); dropTimer = null;
+  if (action === "open") {
+    autoOpenedAt = autoNow(); autoReadyAt = 0; autoReady = autoTx = false; autoErr = "";
+    openAutoMic(++autoSeq);
+  } else {
+    autoSeq++; // si el micrófono todavía se estaba abriendo, se suelta apenas llegue
+    clearInterval(voxTimer); voxTimer = null;
+    autoReady = autoTx = false;
+    sendTrack(silentTrack());
+    cue(false);
+    // El micrófono se suelta un instante después: para que el aviso de cierre alcance a sonar antes de que el
+    // teléfono cambie de modo de sonido, y para que volver a abrir enseguida no lo haga cambiar dos veces.
+    dropTimer = setTimeout(dropAutoMic, AUTO_DROP_MS);
+  }
+  applyMic(); render();
+}
+
+async function openAutoMic(seq) {
+  const still = () => seq === autoSeq && running && auto && auto.open;
+  if (!autoMic) { // si se cerró hace un instante, el micrófono sigue abierto y se aprovecha
+    setSession("play-and-record");
+    let s;
+    try { s = await navigator.mediaDevices.getUserMedia(MIC); }
+    catch (e) {
+      if (!still()) return;
+      // Queda cerrado, y con el descanso del cierre manual para que la voz del otro no lo reintente altiro.
+      auto.toggle(autoNow()); autoSeq++;
+      autoErr = "No se pudo abrir el micrófono. Toca el botón para intentarlo de nuevo.";
+      setSession("ambient"); cue(false); applyMic(); render();
+      return;
+    }
+    const t = s.getAudioTracks()[0];
+    // El micrófono puede tardar un instante en entregar sonido (el casco está cambiando de música a llamada).
+    if (still() && t.muted) await new Promise((ok) => { t.addEventListener("unmute", ok, { once: true }); setTimeout(ok, 1500); });
+    if (!still()) { s.getTracks().forEach((x) => x.stop()); return; }
+    autoMic = s;
+    // Si el teléfono le quita el micrófono a la página (una llamada, otra app), se da por cerrado.
+    t.onended = () => { if (autoMic === s && auto && auto.open) applyAuto(auto.toggle(autoNow())); };
+    // Ventana corta (unas 10 milésimas) y revisión seguida: así se pierde lo menos posible del comienzo de cada frase.
+    try { autoSrc = actx.createMediaStreamSource(s); autoAn = actx.createAnalyser(); autoAn.fftSize = 512; autoSrc.connect(autoAn); }
+    catch (e) { autoSrc = autoAn = null; }
+  }
+  if (actx && actx.state !== "running") actx.resume().catch(() => {});
+  autoVox = new VoxGate(VOX_RMS);
+  autoReady = true; autoTx = false; autoReadyAt = autoNow();
+  clearInterval(voxTimer); voxTimer = setInterval(voxTick, 10);
+  cue(true); applyMic(); render(); setTimeout(keepSound, 400);
+}
+
+// Con el micrófono abierto: transmite mientras hablo y manda silencio entre frases.
+function voxTick() {
+  if (!autoReady || !autoMic) return;
+  const now = autoNow(), mic = autoMic.getAudioTracks()[0];
+  let tx;
+  if (mic.muted) tx = false; // el teléfono tiene el micrófono en pausa (una llamada, Siri): no hay nada que transmitir
+  else {
+    const level = autoAn && actx && actx.state === "running" ? rmsOf(autoAn) : -1;
+    if (level > 0) autoAlive = true;
+    // Si no se puede medir mi voz (el teléfono detuvo el sonido de la página, o el medidor no entrega nada),
+    // se transmite todo: es mejor mandar ruido que quedar mudo sin saberlo.
+    tx = level < 0 || (!autoAlive && now - autoReadyAt > 1000) ? true : autoVox.feed(now, level);
+  }
+  if (tx === autoTx) return;
+  autoTx = tx;
+  sendTrack(tx ? mic : silentTrack());
+  applyMic(); render();
+}
+
+function dropAutoMic() {
+  dropTimer = null;
+  if (auto && auto.open) return;
+  releaseAutoMic();
+  if (running && mode === "auto") { setSession("ambient"); setTimeout(keepSound, 400); }
+}
+
+// Toque al botón: abre para hablar primero, o cierra.
+function autoTap() {
+  if (!auto || !running) return;
+  if (actx && actx.state !== "running") actx.resume().catch(() => {}); // dentro del toque el iPhone sí lo permite
+  const now = autoNow();
+  // Mientras se abre (aún no suena el aviso) o recién abierto, el toque quería "hablar", no "cerrar":
+  // pasa al repetir el toque por impaciencia, o al tocar justo cuando se abre solo.
+  if (auto.open && (autoReadyAt === 0 ? now - autoOpenedAt < AUTO_OPENING_MAX_MS : now - autoReadyAt < AUTO_NO_CLOSE_MS)) return;
+  applyAuto(auto.toggle(now));
+}
+
+// Tras enviar un mensaje o pedir ayuda viene la respuesta: queda abierto para contestar sin tocar nada.
+function autoOpenNow() {
+  if (!auto || !running) return;
+  const act = auto.openNow(autoNow());
+  if (act) applyAuto(act);
 }
 
 function setupMic() {
   $("mOpen").onclick = () => setMode("open");
   $("mPtt").onclick = () => setMode("ptt");
   $("mMusic").onclick = () => setMode("music");
+  $("mAuto").onclick = () => setMode("auto");
   const b = $("talk");
-  b.addEventListener("click", () => { if (mode === "open") { muted = !muted; applyMic(); } });
+  b.addEventListener("click", () => {
+    if (mode === "open") { muted = !muted; applyMic(); }
+    else if (mode === "auto") autoTap();
+  });
   const down = (e) => {
-    if (mode === "open") return;
+    if (mode === "open" || mode === "auto") return; // en estos modos el botón es de un toque, no de mantener
     e.preventDefault();
     if (mode === "music") { if (!pressing && running) musicDown(); return; }
     pressing = true; applyMic(); beep(1200, 60);
   };
   const up = (e) => {
-    if (mode === "open" || !pressing) return;
+    if (mode === "open" || mode === "auto" || !pressing) return;
     e.preventDefault();
     if (mode === "music") return musicUp();
     pressing = false; applyMic();
@@ -663,20 +1041,64 @@ function setupMic() {
 }
 
 // ------------------------------------------------------------ Calidad y quién habla
+/** Nivel (0..1) de lo que pasa ahora por un medidor de sonido, o -1 si no se puede medir. */
+function rmsOf(an) {
+  try {
+    const d = an.mgBuf && an.mgBuf.length === an.fftSize ? an.mgBuf : (an.mgBuf = new Float32Array(an.fftSize));
+    an.getFloatTimeDomainData(d);
+    let sum = 0; for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
+    return Math.sqrt(sum / d.length);
+  } catch (e) { return -1; }
+}
+
+/** Nivel (0..1) de un motorista según las estadísticas del navegador (el más alto del último rato), o null si no lo informan. */
+async function statsLevel(p, st) {
+  let level = null;
+  try {
+    (st || await p.pc.getStats()).forEach((r) => {
+      const audio = r.kind === "audio" || r.mediaType === "audio";
+      // "track" es donde lo informaban los Safari antiguos.
+      if (audio && (r.type === "inbound-rtp" || (r.type === "track" && r.remoteSource)) && typeof r.audioLevel === "number") level = Math.max(level || 0, r.audioLevel);
+    });
+  } catch (e) {}
+  return level;
+}
+
+/**
+ * Nivel (0..1) de un motorista medido al instante, por los caminos que no son las estadísticas; null si no hay
+ * ninguno. Son medidas de energía (más bajas que el nivel más alto), de ahí el × 3.
+ */
+function instantLevel(p) {
+  // Con el AudioContext detenido un medidor repite lo último que vio: no vale (y ese sonido tampoco se está oyendo).
+  const live = actx && actx.state === "running";
+  if (p.an) return live ? Math.max(0, rmsOf(p.an)) * 3 : 0; // su sonido va por el AudioContext
+  let level = null;
+  try {
+    // El receptor guarda hasta 10 s el nivel del último sonido que llegó: solo vale si es de recién.
+    const fresh = (t) => Math.min(Math.abs(Date.now() - t), Math.abs(performance.timeOrigin + performance.now() - t), Math.abs(performance.now() - t)) < 1500;
+    for (const rc of p.pc.getReceivers()) for (const s of rc.getSynchronizationSources()) {
+      if (typeof s.audioLevel === "number" && fresh(s.timestamp)) level = Math.max(level || 0, s.audioLevel * 3);
+    }
+  } catch (e) {}
+  if (level != null) return level;
+  return p.mon ? (live ? Math.max(0, rmsOf(p.mon)) * 3 : 0) : null;
+}
+
+/** Nivel para mostrar "hablando" fuera del modo Auto. st: estadísticas ya pedidas. */
+async function peerLevel(p, st) {
+  return p.an ? Math.max(0, rmsOf(p.an)) * 3 : (await statsLevel(p, st)) || 0;
+}
+
 async function pollStats() {
   for (const p of peers.values()) {
     try {
       const st = await p.pc.getStats();
-      let rtt = null, lost = 0, recv = 0, level = 0;
+      let rtt = null, lost = 0, recv = 0;
       st.forEach((r) => {
         if (r.type === "candidate-pair" && (r.nominated || r.selected) && r.state === "succeeded" && r.currentRoundTripTime != null) rtt = r.currentRoundTripTime;
-        if (r.type === "inbound-rtp" && (r.kind === "audio" || r.mediaType === "audio")) { lost = r.packetsLost || 0; recv = r.packetsReceived || 0; level = r.audioLevel || 0; }
+        if (r.type === "inbound-rtp" && (r.kind === "audio" || r.mediaType === "audio")) { lost = r.packetsLost || 0; recv = r.packetsReceived || 0; }
       });
-      if (p.an) { // por el AudioContext el navegador no informa nivel: se mide aquí
-        const d = new Float32Array(p.an.fftSize); p.an.getFloatTimeDomainData(d);
-        let sum = 0; for (const v of d) sum += v * v; level = Math.sqrt(sum / d.length) * 3;
-      }
-      p.talking = level > 0.03;
+      if (!auto) p.talking = (await peerLevel(p, st)) > SPEAKING; // en modo Auto lo revisa autoHear, más seguido
       const dl = p.prev ? lost - p.prev.lost : 0, dr = p.prev ? recv - p.prev.recv : 0;
       p.prev = { lost, recv };
       const loss = dl + dr > 0 ? dl / (dl + dr) : 0;
